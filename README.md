@@ -94,3 +94,5 @@ Names Miner sends KYN Passport codes made by the KYN registry tool (`server/tool
 2. In Names Miner, choose **Load invitation list (KYN Passport codes)**. Pick *Cell numbers* or *Emails* first. A ready-made message appears; `{name}`, `{code}` and `{link}` are filled in for each person.
 3. Send as usual. The good-neighbour rules apply. Emails with a code go one person at a time (phone) or as one draft per person (computer), never as a group BCC.
 4. The person taps the link and enters their NRN. The code only activates with the NRN it was issued for.
+5. **1.4.1:** *Load invitation list* also takes the KYN Passport Registry dashboard's own CSV export (Export & backup › Download registry CSV). Its *Issued* codes named to a client with a phone number or email are loaded, with links to `www.kynpharmacy.com/join`. These codes are not locked to an NRN; use the registry tool's NamesMiner-send.csv when you want that.
+6. After sending, **Export KYN codes sent** (computer) or **Share KYN codes sent** (phone), and load the file in the registry dashboard: *Registry › Record codes sent by Names Miner*. The codes show as Sent, with name, contact and date.

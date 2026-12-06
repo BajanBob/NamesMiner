@@ -57,7 +57,7 @@
     <p class="note">Phone: Contacts › ☰ › Manage contacts › Import or export › Export, then copy the .vcf to this computer. Or export from contacts.google.com.</p>
     <button type="button" id="inviteBtn">Load invitation list (KYN Passport codes)</button>
     <input id="inviteFile" type="file" accept=".csv,text/csv" hidden>
-    <p class="note" id="inviteNote">From the KYN registry tool: NamesMiner-send.csv. Use {code} and {link} in the message.</p>
+    <p class="note" id="inviteNote">From the KYN registry tool: NamesMiner-send.csv (codes locked to each person’s NRN). Or the KYN Passport Registry’s own CSV export: its Issued codes named to a client are used. Use {code} and {link} in the message.</p>
 
     <h2>2 · Choose who</h2>
     <div class="row">
@@ -149,6 +149,7 @@
     <div class="row">
       <button type="button" id="exportCsv">Export CSV</button>
       <button type="button" id="exportVcf">Export tagged as .vcf</button>
+      <button type="button" id="exportKyn">Export KYN codes sent</button>
       <button type="button" id="copyNums">Copy numbers</button>
       <button type="button" id="reportBtn" class="primary">Report</button>
     </div>
@@ -712,6 +713,17 @@ $("inviteFile").onchange = async (e) => {
   if (ci.code < 0) { alert("No Code column found. Load NamesMiner-send.csv from the KYN registry tool."); return; }
   if (h.some(x => /nrn|national\s*reg|national\s*id/.test(x))) { alert("This file contains National Registration Numbers. Load NamesMiner-send.csv instead, which has none."); return; }
   const g = (r, i) => i >= 0 ? String(r[i] || "").trim() : "";
+  // The KYN Passport Registry dashboard's own export: code, name, contact (phone or email), status…
+  const iContact = h.indexOf("contact"), iStatus = h.indexOf("status");
+  if (ci.phone < 0 && ci.email < 0 && iContact >= 0) {
+    const base = "https://www.kynpharmacy.com/join";
+    contacts = data.slice(1).filter(r => iStatus < 0 || g(r, iStatus).toLowerCase() === "issued").map(r => {
+      const name = g(r, ci.name), contact = g(r, iContact), code = g(r, ci.code).toUpperCase();
+      return { display: name, given: name.split(" ")[0] || "", names: [name], invite: true, code, link: base + "?code=" + encodeURIComponent(code),
+        phones: contact && !contact.includes("@") ? [{ number: contact, label: "Mobile" }] : [], emails: contact.includes("@") ? [contact] : [] };
+    }).filter(c => c.code && (c.phones.length || c.emails.length));
+    if (!contacts.length) { alert("No Issued codes named to a client with a phone number or email in that registry file."); return; }
+  } else
   contacts = data.slice(1).map(r => {
     const name = g(r, ci.name), phone = g(r, ci.phone), email = g(r, ci.email);
     return { display: name, given: name.split(" ")[0] || "", names: [name], invite: true, code: g(r, ci.code).toUpperCase(), link: g(r, ci.link),
@@ -796,6 +808,16 @@ $("exportCsv").onclick = () => {
   if (!rows.length) return;
   const lines = ["Name,Number or email,Type,Number code,Send to,Passport code,Selected,Status,Note"].concat(rows.map(r => [r.name, r.number, r.label, r.pre || "", r.kind === "email" ? r.number : (r.wa ? "+" + r.wa : ""), r.code || "", r.selected ? "Yes" : "No", statusLabel(r.status || ""), r.note || ""].map(csvCell).join(",")));
   download("names-miner-clients.csv", "﻿" + lines.join("\r\n"), "text/csv");
+};
+$("exportKyn").onclick = () => {
+  const done = ["Opened", "Sent", "Delivered", "Read", "Replied", "Drafted"];
+  const list = rows.filter(r => r.code && done.includes(r.status));
+  if (!list.length) { alert("No KYN passport codes have been sent yet."); return; }
+  const lines = ["code,name,contact,channel,sent_at"].concat(list.map(r => {
+    const k = r.kind === "email" ? r.key : r.wa, t = (history[k] || []).slice(-1)[0] || Date.now();
+    return [r.code, r.name, r.kind === "email" ? r.number : "+" + r.wa, r.kind === "email" ? "Email" : "WhatsApp", new Date(t).toISOString()].map(csvCell).join(",");
+  }));
+  download("kyn-codes-sent-" + new Date().toISOString().slice(0, 10) + ".csv", lines.join("\r\n"), "text/csv");
 };
 $("exportVcf").onclick = () => {
   if (!rows.length) return;

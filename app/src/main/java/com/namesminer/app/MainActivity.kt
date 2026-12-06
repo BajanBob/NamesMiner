@@ -182,6 +182,7 @@ class MainActivity : Activity() {
         harvestBtn = button("Load harvested email list (.csv / .txt)") { pickHarvested() }
         filters.addView(harvestBtn)
         filters.addView(button("Load invitation list (KYN Passport codes)") { pickInvites() })
+        filters.addView(button("Share KYN codes sent (for the registry)") { shareKynSent() })
         v.addView(filters)
 
         search = EditText(this).apply {
@@ -585,6 +586,9 @@ class MainActivity : Activity() {
         val cName = at("^name|full name"); val cPhone = at("phone|mobile|cell|whatsapp"); val cEmail = at("e-?mail")
         val cCode = at("^code$|passport"); val cLink = at("link|url")
         if (cCode < 0) { toast("No Code column found. Load NamesMiner-send.csv from the KYN registry tool."); return }
+        // The KYN Passport Registry dashboard's own export: code, name, contact (phone or email), status…
+        val cContact = h.indexOf("contact"); val cStatus = h.indexOf("status")
+        val registry = cPhone < 0 && cEmail < 0 && cContact >= 0
         val email = chEmail.isChecked
         val list = mutableListOf<Recipient>()
         val seen = mutableSetOf<String>()
@@ -592,14 +596,17 @@ class MainActivity : Activity() {
             fun g(i: Int) = if (i >= 0 && i < r.size) r[i].trim() else ""
             val code = g(cCode).uppercase()
             if (code.isEmpty()) continue
+            if (registry && cStatus >= 0 && !g(cStatus).equals("issued", true)) continue
             val name = g(cName)
-            val dest = if (email) g(cEmail) else g(cPhone)
+            val contact = g(cContact)
+            val dest = if (registry) { if (email == contact.contains('@')) contact else "" } else if (email) g(cEmail) else g(cPhone)
             if (dest.isEmpty()) continue
             val id = if (email) "mailto:" + dest.lowercase() else ContactScanner.normalize(dest, null)
             if (!seen.add(id)) continue
             list.add(Recipient(id = id, name = name.ifBlank { dest }, firstName = name.split(' ').firstOrNull { it.any { c -> c.isLetter() } } ?: "",
                 number = dest, label = "Invitation", selected = true,
-                prefix = if (email) "" else PhonePrefix.localPrefix(dest, null), code = code, link = g(cLink)))
+                prefix = if (email) "" else PhonePrefix.localPrefix(dest, null), code = code,
+                link = if (registry) "https://www.kynpharmacy.com/join?code=" + Uri.encode(code) else g(cLink)))
         }
         if (list.isEmpty()) { toast(if (email) "No email addresses in that file. Choose Cell numbers, or add emails." else "No phone numbers in that file. Choose Emails, or add numbers."); return }
         Store.replaceWithScan(list)
@@ -612,6 +619,25 @@ class MainActivity : Activity() {
         updateChannelUi()
         refresh()
         toast("${list.size} invitations loaded. Use {code} and {link} in the message; each person gets their own.")
+    }
+
+    /** Codes sent, for the KYN Passport Registry: Registry › Record codes sent by Names Miner. */
+    private fun shareKynSent() {
+        val done = setOf(Status.SENT, Status.DELIVERED, Status.CONFIRMED)
+        val list = Store.recipients.filter { it.code.isNotBlank() && it.status in done }
+        if (list.isEmpty()) { toast("No KYN passport codes have been sent yet."); return }
+        val csv = buildString {
+            append("code,name,contact,channel,sent_at\n")
+            for (r in list) append(listOf(r.code, r.name, r.number, if (r.isEmail) "Email" else "SMS",
+                java.time.Instant.ofEpochMilli(if (r.sentAt > 0) r.sentAt else System.currentTimeMillis()).toString())
+                .joinToString(",") { "\"" + it.replace("\"", "\"\"") + "\"" }).append('\n')
+        }
+        startActivity(Intent.createChooser(
+            Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "KYN codes sent by Names Miner")
+                .putExtra(Intent.EXTRA_TEXT, csv),
+            "Share KYN codes sent"
+        ))
     }
 
     private fun exportList() {
