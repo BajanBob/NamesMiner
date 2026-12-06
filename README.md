@@ -87,3 +87,10 @@ Sign-in notes: Gmail and Yahoo need an **app password** (account security settin
 - **Harvested list:** in email mode, *Load harvested email list* reads the CSV/TXT from the email contacts tool. Those addresses are ticked, everyone else is unticked, and harvested addresses missing from contacts are added.
 - **Phone, email:** each block opens your email app with up to 5 clients in BCC (with attachments). **Computer, email:** each block becomes one draft email per client (.eml, attachment included, personal greeting). Open each in Outlook and press Send (in Thunderbird: Edit as New Message). Or open the block in your email app as BCC, without attachments.
 - **Good neighbour, per person:** at most **2 messages in any 24 hours, at least 6 hours apart**, on every channel. Anyone held back shows as *Held* with the time they can next be messaged, and is picked up automatically next time.
+
+## v1.4: KYN Health Passport invitations
+Names Miner sends KYN Passport codes made by the KYN registry tool (`server/tools/make-invitations.js` in BajanBob/Kyn-Doris).
+1. The registry tool cross-references TriSecure applications with the registry by National Registration Number and writes `NamesMiner-send.csv` (name, phone, email, code, link). The file contains **no NRNs**, and Names Miner refuses any file that does.
+2. In Names Miner, choose **Load invitation list (KYN Passport codes)**. Pick *Cell numbers* or *Emails* first. A ready-made message appears; `{name}`, `{code}` and `{link}` are filled in for each person.
+3. Send as usual. The good-neighbour rules apply. Emails with a code go one person at a time (phone) or as one draft per person (computer), never as a group BCC.
+4. The person taps the link and enters their NRN. The code only activates with the NRN it was issued for.

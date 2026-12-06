@@ -33,9 +33,15 @@ class Recipient(
     var note: String = "",
     var updatedAt: Long = 0L,
     var sentAt: Long = 0L,
-    var prefix: String = ""
+    var prefix: String = "",
+    var code: String = "",
+    var link: String = ""
 ) {
     val isEmail: Boolean get() = id.startsWith("mailto:")
+
+    /** Fills {name}, {code} and {link} for this person. */
+    fun personal(text: String, fallbackName: String = "there"): String =
+        text.replace("{name}", firstName.ifBlank { fallbackName }).replace("{code}", code).replace("{link}", link)
 
     fun resetStatus() {
         if (status == Status.OPTED_OUT) return
@@ -52,7 +58,7 @@ class Recipient(
         .put("number", number).put("label", label).put("selected", selected)
         .put("status", status.name).put("partsTotal", partsTotal)
         .put("partsSent", partsSent).put("partsDelivered", partsDelivered)
-        .put("note", note).put("updatedAt", updatedAt).put("sentAt", sentAt).put("prefix", prefix)
+        .put("note", note).put("updatedAt", updatedAt).put("sentAt", sentAt).put("prefix", prefix).put("code", code).put("link", link)
 
     companion object {
         fun fromJson(o: JSONObject) = Recipient(
@@ -69,7 +75,9 @@ class Recipient(
             note = o.optString("note"),
             updatedAt = o.optLong("updatedAt"),
             sentAt = o.optLong("sentAt"),
-            prefix = o.optString("prefix")
+            prefix = o.optString("prefix"),
+            code = o.optString("code"),
+            link = o.optString("link")
         )
     }
 }

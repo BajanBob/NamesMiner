@@ -196,7 +196,7 @@ class SendService : Service() {
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault()
             }
-            val body = text.replace("{name}", r.firstName.ifBlank { "there" })
+            val body = r.personal(text)
             val parts = sms.divideMessage(body)
             r.partsTotal = parts.size
             r.partsSent = 0

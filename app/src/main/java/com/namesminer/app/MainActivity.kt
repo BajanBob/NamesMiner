@@ -41,6 +41,12 @@ class MainActivity : Activity() {
         private const val REQ_PERMS = 42
         private const val REQ_HARVEST = 101
         private const val REQ_ATTACH = 102
+        private const val REQ_INVITE = 103
+        private const val INVITE_SMS = "Good day {name}, your KYN Health Passport is ready. Tap {link} and enter your " +
+            "National Registration Number to activate it. Your code is {code}. Please don't share it."
+        private const val INVITE_EMAIL = "Dear {name},\n\nYour KYN Health Passport is ready.\n\nTap this link and enter your " +
+            "National Registration Number to activate it:\n{link}\n\nYour passport code is {code}. Please keep it private.\n\n" +
+            "Kind regards,\nKYN Health Passport team"
         private const val DEFAULT_SUBJECT = "An update for you"
         private const val DEFAULT_EMAIL = "Dear {name},\n\n[Write your message here.]\n\n" +
             "If you have any questions, simply reply to this email.\n\nKind regards,\n[Your name]\n[Company] · [Phone]"
@@ -175,6 +181,7 @@ class MainActivity : Activity() {
         filters.addView(button("Scan contacts") { scan() })
         harvestBtn = button("Load harvested email list (.csv / .txt)") { pickHarvested() }
         filters.addView(harvestBtn)
+        filters.addView(button("Load invitation list (KYN Passport codes)") { pickInvites() })
         v.addView(filters)
 
         search = EditText(this).apply {
@@ -381,6 +388,7 @@ class MainActivity : Activity() {
             h.sub.text = buildString {
                 append(r.number).append(" · ").append(r.label)
                 if (r.prefix.isNotBlank()) append(" · code ").append(r.prefix)
+                if (r.code.isNotBlank()) append(" · passport ").append(r.code)
                 if (r.note.isNotBlank()) append('\n').append(r.note)
             }
             h.status.text = r.status.label
@@ -529,6 +537,83 @@ class MainActivity : Activity() {
         toast("${found.size} harvested addresses selected ($added new). Everyone else was unticked.")
     }
 
+    private fun pickInvites() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/vnd.ms-excel"))
+        try { startActivityForResult(i, REQ_INVITE) } catch (e: Exception) { toast("No file picker available.") }
+    }
+
+    private fun csvRows(text: String): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        val cur = StringBuilder()
+        var q = false
+        var i = 0
+        val t = text.removePrefix("\uFEFF")
+        while (i < t.length) {
+            val ch = t[i]
+            if (q) {
+                if (ch == '"') { if (i + 1 < t.length && t[i + 1] == '"') { cur.append('"'); i++ } else q = false } else cur.append(ch)
+            } else when (ch) {
+                '"' -> q = true
+                ',' -> { row.add(cur.toString()); cur.clear() }
+                '\n', '\r' -> {
+                    if (ch == '\r' && i + 1 < t.length && t[i + 1] == '\n') i++
+                    row.add(cur.toString()); cur.clear()
+                    if (row.any { it.isNotBlank() }) rows.add(row)
+                    row = mutableListOf()
+                }
+                else -> cur.append(ch)
+            }
+            i++
+        }
+        if (cur.isNotEmpty() || row.isNotEmpty()) { row.add(cur.toString()); if (row.any { it.isNotBlank() }) rows.add(row) }
+        return rows
+    }
+
+    /** NamesMiner-send.csv from the KYN registry tool: Name, Phone, Email, Code, Link. Contains no NRNs. */
+    private fun loadInvites(uri: Uri) {
+        val text = try { contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: "" } catch (e: Exception) { "" }
+        val rows = csvRows(text)
+        if (rows.size < 2) { toast("That file has no invitations."); return }
+        val h = rows[0].map { it.trim().lowercase() }
+        if (h.any { Regex("nrn|national\\s*reg|national\\s*id").containsMatchIn(it) }) {
+            toast("This file contains National Registration Numbers. Load NamesMiner-send.csv instead, which has none.")
+            return
+        }
+        fun at(re: String) = h.indexOfFirst { Regex(re).containsMatchIn(it) }
+        val cName = at("^name|full name"); val cPhone = at("phone|mobile|cell|whatsapp"); val cEmail = at("e-?mail")
+        val cCode = at("^code$|passport"); val cLink = at("link|url")
+        if (cCode < 0) { toast("No Code column found. Load NamesMiner-send.csv from the KYN registry tool."); return }
+        val email = chEmail.isChecked
+        val list = mutableListOf<Recipient>()
+        val seen = mutableSetOf<String>()
+        for (r in rows.drop(1)) {
+            fun g(i: Int) = if (i >= 0 && i < r.size) r[i].trim() else ""
+            val code = g(cCode).uppercase()
+            if (code.isEmpty()) continue
+            val name = g(cName)
+            val dest = if (email) g(cEmail) else g(cPhone)
+            if (dest.isEmpty()) continue
+            val id = if (email) "mailto:" + dest.lowercase() else ContactScanner.normalize(dest, null)
+            if (!seen.add(id)) continue
+            list.add(Recipient(id = id, name = name.ifBlank { dest }, firstName = name.split(' ').firstOrNull { it.any { c -> c.isLetter() } } ?: "",
+                number = dest, label = "Invitation", selected = true,
+                prefix = if (email) "" else PhonePrefix.localPrefix(dest, null), code = code, link = g(cLink)))
+        }
+        if (list.isEmpty()) { toast(if (email) "No email addresses in that file. Choose Cell numbers, or add emails." else "No phone numbers in that file. Choose Emails, or add numbers."); return }
+        Store.replaceWithScan(list)
+        list.forEach { r -> Store.find(r.id)?.let { it.code = r.code; it.link = r.link } }
+        Store.save(this)
+        Store.prefs(this).edit().putString("listChannel", if (email) "email" else "sms").apply()
+        if (email) { if (emailBody.text.contains("[Write your message here.]")) emailBody.setText(INVITE_EMAIL); subject.setText("Your KYN Health Passport code") }
+        else if (message.text.isBlank()) message.setText(INVITE_SMS)
+        setFiltersOpen(false)
+        updateChannelUi()
+        refresh()
+        toast("${list.size} invitations loaded. Use {code} and {link} in the message; each person gets their own.")
+    }
+
     private fun exportList() {
         if (Store.recipients.isEmpty()) { toast("Nothing to export yet."); return }
         val csv = buildString {
@@ -579,7 +664,7 @@ class MainActivity : Activity() {
         val dupes = targets.count { Store.fingerprint(it.id, full) in Store.sentLog }
         val held = targets.count { Store.nextAllowedAt(it.id, now) > now }
         val ready = (targets.size - dupes - held).coerceAtLeast(0)
-        val sample = full.replace("{name}", targets.first().firstName.ifBlank { "there" })
+        val sample = targets.first().personal(full)
         val blocks = (ready + block - 1) / block
         val secs = if (broadcast) ready * 1.5 else (blocks - 1).coerceAtLeast(0) * delay * 60.0 + ready * 1.5
         val how = buildString {
@@ -679,8 +764,9 @@ class MainActivity : Activity() {
         if (now < lockUntil) { toast("Good-neighbour pause: next email block at ${GoodNeighbour.when_(lockUntil)}."); return }
         val (qs, qe) = quietHours()
         if (!GoodNeighbour.inWindow(qs, qe, now)) { toast("Outside sending hours (%02d:00–%02d:00).".format(qs, qe)); return }
-        val block = (blockSize.text.toString().toIntOrNull() ?: 5).coerceIn(1, 100)
-        val delay = (delayMin.text.toString().toIntOrNull() ?: 20).coerceIn(1, 240)
+        val perPerson = Regex("\\{(code|link)\\}").containsMatchIn(subj + body)
+        val block = if (perPerson) 1 else (blockSize.text.toString().toIntOrNull() ?: 5).coerceIn(1, 100)
+        val delay = if (perPerson) 0 else (delayMin.text.toString().toIntOrNull() ?: 20).coerceIn(1, 240)
         val fpText = "$subj\n$body"
         val picked = mutableListOf<Recipient>()
         for (r in Store.recipients) {
@@ -706,19 +792,19 @@ class MainActivity : Activity() {
             toast("Nobody selected is ready to email right now. Check Held times in the list.")
             return
         }
-        val greeting = if (picked.size == 1) picked[0].firstName.ifBlank { "Valued Client" } else "Valued Client"
-        val text = body.replace("{name}", greeting)
+        val text = if (picked.size == 1) picked[0].personal(body, "Valued Client") else body.replace("{name}", "Valued Client")
+        val subjText = if (picked.size == 1) picked[0].personal(subj, "Valued Client") else subj
         val bcc = picked.map { it.number }.toTypedArray()
         val intent = if (attachments.isEmpty()) {
             Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
                 .putExtra(Intent.EXTRA_BCC, bcc)
-                .putExtra(Intent.EXTRA_SUBJECT, subj)
+                .putExtra(Intent.EXTRA_SUBJECT, subjText)
                 .putExtra(Intent.EXTRA_TEXT, text)
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "*/*"
                 putExtra(Intent.EXTRA_BCC, bcc)
-                putExtra(Intent.EXTRA_SUBJECT, subj)
+                putExtra(Intent.EXTRA_SUBJECT, subjText)
                 putExtra(Intent.EXTRA_TEXT, text)
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(attachments))
                 val clip = ClipData.newRawUri("attachment", attachments[0])
@@ -742,8 +828,9 @@ class MainActivity : Activity() {
             Store.sentLog.add(Store.fingerprint(r.id, fpText))
         }
         val nextAt = now + delay * 60_000L
+        if (perPerson) Store.progressLine = "Personal email with code handed to your email app. Press Send there, then tap Open next email block for the next person."
         Store.prefs(this).edit().putLong("emailNextAt", nextAt).apply()
-        Store.progressLine = "Email block of ${picked.size} handed to your email app: press Send there. Next block at ${GoodNeighbour.when_(nextAt)}."
+        if (!perPerson) Store.progressLine = "Email block of ${picked.size} handed to your email app: press Send there. Next block at ${GoodNeighbour.when_(nextAt)}."
         Store.save(this)
         refresh()
     }
@@ -796,6 +883,7 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             REQ_HARVEST -> data.data?.let { loadHarvested(it) }
+            REQ_INVITE -> data.data?.let { loadInvites(it) }
             REQ_ATTACH -> {
                 val uris = mutableListOf<Uri>()
                 data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
