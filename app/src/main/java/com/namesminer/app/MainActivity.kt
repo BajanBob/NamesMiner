@@ -85,6 +85,7 @@ class MainActivity : Activity() {
     private lateinit var subject: EditText
     private lateinit var emailBody: EditText
     private lateinit var attachList: TextView
+    private lateinit var emailPerBlast: EditText
     private lateinit var blockSize: EditText
     private lateinit var delayMin: EditText
     private lateinit var quietOn: CheckBox
@@ -250,6 +251,11 @@ class MainActivity : Activity() {
         ))
         attachList = small("")
         emailBox.addView(attachList)
+        emailPerBlast = numberField()
+        emailBox.addView(labeled("Emails per blast (one email, everyone in BCC; 1–100)", emailPerBlast))
+        emailBox.addView(small("Links: paste a full address (https://…) or write [Sign up here](https://…); it is sent as \"Sign up here: https://…\", " +
+            "which email apps make clickable. To send as another address (e.g. admin@coopmed.com) or have replies go there, pick that " +
+            "account in your email app, or use the computer version's blast drafts, which set From and Reply-To."))
         emailBox.addView(small("Each block opens your email app with the clients in BCC, so nobody sees anyone else's address. Press Send there."))
         v.addView(emailBox)
 
@@ -791,7 +797,7 @@ class MainActivity : Activity() {
         val (qs, qe) = quietHours()
         if (!GoodNeighbour.inWindow(qs, qe, now)) { toast("Outside sending hours (%02d:00–%02d:00).".format(qs, qe)); return }
         val perPerson = Regex("\\{(code|link)\\}").containsMatchIn(subj + body)
-        val block = if (perPerson) 1 else (blockSize.text.toString().toIntOrNull() ?: 5).coerceIn(1, 100)
+        val block = if (perPerson) 1 else (emailPerBlast.text.toString().toIntOrNull() ?: 75).coerceIn(1, 100)
         val delay = if (perPerson) 0 else (delayMin.text.toString().toIntOrNull() ?: 20).coerceIn(1, 240)
         val fpText = "$subj\n$body"
         val picked = mutableListOf<Recipient>()
@@ -818,7 +824,8 @@ class MainActivity : Activity() {
             toast("Nobody selected is ready to email right now. Check Held times in the list.")
             return
         }
-        val text = if (picked.size == 1) picked[0].personal(body, "Valued Client") else body.replace("{name}", "Valued Client")
+        val mdLink = Regex("\\[([^\\]\n]{1,200})\\]\\((https?://[^\\s)]+)\\)")
+        val text = mdLink.replace(if (picked.size == 1) picked[0].personal(body, "Valued Client") else body.replace("{name}", "Valued Client"), "$1: $2")
         val subjText = if (picked.size == 1) picked[0].personal(subj, "Valued Client") else subj
         val bcc = picked.map { it.number }.toTypedArray()
         val intent = if (attachments.isEmpty()) {
@@ -967,6 +974,7 @@ class MainActivity : Activity() {
         subject.setText(p.getString("emailSubject", DEFAULT_SUBJECT))
         emailBody.setText(p.getString("emailBody", DEFAULT_EMAIL))
         blockSize.setText(p.getInt("block", 5).toString())
+        emailPerBlast.setText(p.getInt("emailPerBlast", 75).toString())
         delayMin.setText(p.getInt("delayMin", 20).toString())
         quietOn.isChecked = p.getBoolean("quietOn", true)
         quietStart.setText(p.getInt("quietStart", 8).toString())
@@ -988,6 +996,7 @@ class MainActivity : Activity() {
             .putString("emailSubject", subject.text.toString())
             .putString("emailBody", emailBody.text.toString())
             .putInt("block", blockSize.text.toString().toIntOrNull() ?: 5)
+            .putInt("emailPerBlast", emailPerBlast.text.toString().toIntOrNull() ?: 75)
             .putInt("delayMin", delayMin.text.toString().toIntOrNull() ?: 20)
             .putBoolean("quietOn", quietOn.isChecked)
             .putInt("quietStart", quietStart.text.toString().toIntOrNull() ?: 8)

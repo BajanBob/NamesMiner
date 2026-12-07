@@ -97,8 +97,14 @@
 
     <div id="emailBox" hidden>
     <h2>3 · Email template</h2>
+    <div class="row">
+      <label>Send as (From): an address you can send from<input type="email" id="fromAddr" placeholder="e.g. admin@coopmed.com"></label>
+      <label>Replies go to<input type="email" id="replyTo" placeholder="e.g. admin@coopmed.com"></label>
+    </div>
     <label>Subject<input type="text" id="subj"></label>
     <label>Message ({name} = first name)<textarea id="ebody" style="min-height:180px"></textarea></label>
+    <p class="note">Links: paste a full address such as https://www.kynpharmacy.com/join, or write [Sign up here](https://www.kynpharmacy.com/join) to show friendly text. Links are clickable in the emails.</p>
+    <label>Emails per blast (one email, everyone in BCC)<input type="number" id="eblock" min="1" max="100" value="75"></label>
     <div class="row">
       <button type="button" id="attachBtn">Add attachments</button>
       <button type="button" id="clearAttach">Clear attachments</button>
@@ -129,7 +135,8 @@
       <button id="skip" type="button">Skip</button>
     </div>
     <div class="row" id="emailButtons" hidden>
-      <button class="primary" id="emailDrafts" type="button">Create next block as email drafts</button>
+      <button class="primary" id="emailBlast" type="button">Create blast draft (next 75 in BCC)</button>
+      <button id="emailDrafts" type="button">Create next block as one draft per person</button>
       <button id="emailMailto" type="button">Open block in email app (no attachments)</button>
     </div>
     <p class="note">Always on: each person gets at most 2 messages in any 24 hours, at least 6 hours apart. Anyone held back shows as Held, with the time they can next be messaged.</p>
@@ -441,7 +448,7 @@ function save() {
   store.set("sentLog", [...sentLog]); store.set("optOuts", [...optOuts]);
   store.set("blockStartedAt", blockStartedAt); store.set("inBlock", inBlock); store.set("nextAllowedAt", nextAllowedAt);
   store.set("history", history); store.set("harvested", harvested);
-  ["tags", "cc", "area", "msg", "via", "block", "gapMin", "qStart", "qEnd", "pre1", "pre2", "pre3", "subj", "ebody"].forEach(id => store.set("f_" + id, $(id).value));
+  ["tags", "cc", "area", "msg", "via", "block", "gapMin", "qStart", "qEnd", "pre1", "pre2", "pre3", "subj", "ebody", "fromAddr", "replyTo", "eblock"].forEach(id => store.set("f_" + id, $(id).value));
   ["mobileOnly", "askReply", "quietOn", "whoAll", "whoTagged", "chWa", "chEmail"].forEach(id => store.set("f_" + id, $(id).checked));
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
@@ -491,7 +498,7 @@ function updateProgress() {
   else if (!waiting) { $("progress").textContent = "All selected clients have been opened. Use Reset statuses to send a new message."; }
   else { $("progress").textContent = `${waiting} waiting · ${inBlock} of ${blockSize()} done in this block.`; }
   $("next").disabled = !waiting || locked; $("skip").disabled = !waiting;
-  $("emailDrafts").disabled = !waiting || locked; $("emailMailto").disabled = !waiting || locked;
+  $("emailDrafts").disabled = !waiting || locked; $("emailMailto").disabled = !waiting || locked; $("emailBlast").disabled = !waiting || locked;
 }
 function tickLoop() {
   clearInterval(timer);
@@ -570,48 +577,83 @@ function openNext() {
 function b64utf8(t) { return btoa(unescape(encodeURIComponent(t))); }
 function wrap76(b) { return b.replace(/.{1,76}/g, "$&\r\n"); }
 function encWord(t) { return /^[\x20-\x7e]*$/.test(t) ? t : "=?UTF-8?B?" + b64utf8(t) + "?="; }
-function buildEml(to, toName, subject, body) {
-  const bd = "NM_" + Math.random().toString(36).slice(2);
-  const L = ["X-Unsent: 1", "To: " + (toName ? encWord(toName.replace(/[",<>]/g, "")) + " " : "") + "<" + to + ">",
-    "Subject: " + encWord(subject), "MIME-Version: 1.0", "Date: " + new Date().toUTCString()];
-  if (!attachments.length) {
-    L.push("Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", wrap76(b64utf8(body)));
-    return L.join("\r\n");
-  }
-  L.push(`Content-Type: multipart/mixed; boundary="${bd}"`, "", "--" + bd,
-    "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", wrap76(b64utf8(body)));
+const escH = (t) => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const MD_LINK = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)/g;
+/** Plain-text version: [text](url) becomes "text: url" so every link still works when HTML is off. */
+function plainLinks(t) { return t.replace(MD_LINK, "$1: $2"); }
+/** HTML version: [text](url) and bare https:// addresses become clickable links. */
+function htmlBody(t) {
+  const parts = []; let last = 0, m;
+  MD_LINK.lastIndex = 0;
+  while ((m = MD_LINK.exec(t))) { parts.push(autoLink(escH(t.slice(last, m.index)))); parts.push(`<a href="${escH(m[2])}">${escH(m[1])}</a>`); last = m.index + m[0].length; }
+  parts.push(autoLink(escH(t.slice(last))));
+  return `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5">${parts.join("").replace(/\r?\n/g, "<br>\r\n")}</body></html>`;
+}
+function autoLink(escaped) { return escaped.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '<a href="$1">$1</a>'); }
+function hdrAddr(a) { return String(a || "").trim().replace(/[\r\n<>"]/g, ""); }
+/** opts: {to, toName, bcc:[...], from, replyTo} */
+function buildEml(opts, subject, body) {
+  const alt = "NMA_" + Math.random().toString(36).slice(2), mix = "NMM_" + Math.random().toString(36).slice(2);
+  const L = ["X-Unsent: 1"];
+  if (opts.from) L.push("From: " + hdrAddr(opts.from));
+  if (opts.to) L.push("To: " + (opts.toName ? encWord(opts.toName.replace(/[",<>]/g, "")) + " " : "") + "<" + hdrAddr(opts.to) + ">");
+  else if (opts.from) L.push("To: " + hdrAddr(opts.from));
+  if (opts.bcc && opts.bcc.length) L.push("Bcc: " + opts.bcc.map(hdrAddr).join(",\r\n "));
+  if (opts.replyTo) L.push("Reply-To: " + hdrAddr(opts.replyTo));
+  L.push("Subject: " + encWord(subject), "MIME-Version: 1.0", "Date: " + new Date().toUTCString());
+  const altPart = [`Content-Type: multipart/alternative; boundary="${alt}"`, "", "--" + alt,
+    "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", wrap76(b64utf8(plainLinks(body))),
+    "--" + alt, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "", wrap76(b64utf8(htmlBody(body))),
+    "--" + alt + "--", ""];
+  if (!attachments.length) return L.concat(altPart).join("\r\n");
+  L.push(`Content-Type: multipart/mixed; boundary="${mix}"`, "", "--" + mix);
+  L.push(...altPart);
   for (const a of attachments) {
-    L.push("--" + bd, `Content-Type: ${a.type || "application/octet-stream"}; name="${encWord(a.name)}"`,
+    L.push("--" + mix, `Content-Type: ${a.type || "application/octet-stream"}; name="${encWord(a.name)}"`,
       "Content-Transfer-Encoding: base64", `Content-Disposition: attachment; filename="${encWord(a.name)}"`, "", wrap76(a.base64));
   }
-  L.push("--" + bd + "--", "");
+  L.push("--" + mix + "--", "");
   return L.join("\r\n");
 }
-function emailBlock(asDrafts) {
+function emailBlock(mode) {   // mode: "blast" (one draft, BCC), "drafts" (one per person), "mailto"
+  const asDrafts = mode !== "mailto";
   const subj = $("subj").value.trim(), body = $("ebody").value.trim();
   if (!subj || !body) { alert("Fill in the subject and message first."); return; }
   if (body.includes("[Write your message here.]")) { alert("Replace the [Write your message here.] line in the template first."); return; }
   if (Date.now() < nextAllowedAt || !inWindow()) { updateProgress(); return; }
   if (!asDrafts && attachments.length && !confirm("Email links can't carry attachments. Continue without them?")) return;
-  if (!asDrafts && perPerson(subj + body)) { alert("This message has {code} or {link}, which is different for each person. Use “Create next block as email drafts” so everyone gets their own."); return; }
+  if (mode !== "drafts" && perPerson(subj + body)) { alert("This message has {code} or {link}, which is different for each person. Use “Create next block as one draft per person” so everyone gets their own."); return; }
+  const from = $("fromAddr").value.trim(), replyTo = $("replyTo").value.trim();
+  const bad = [from, replyTo].find(x => x && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  if (bad) { alert("“" + bad + "” isn't a valid email address."); return; }
+  const limit = mode === "blast" ? Math.max(1, Math.min(100, parseInt($("eblock").value, 10) || 75)) : blockSize();
   const now = Date.now(), fpText = subj + "\n" + body, picked = [];
   for (const r of rows) {
-    if (picked.length >= blockSize()) break;
+    if (picked.length >= limit) break;
     if (r.kind === "email" && eligible(r, now, fpText)) picked.push(r);
   }
   if (!picked.length) { save(); render(); alert("Nobody selected is ready to email right now. Check the Held times."); return; }
-  if (asDrafts) {
+  if (mode === "blast") {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    const text = body.replace(/\{name\}/g, picked.length === 1 ? (picked[0].first || "Valued Client") : "Valued Client");
+    const files = [{ name: `Blast ${stamp} (${picked.length} BCC).eml`,
+      base64: b64utf8(buildEml({ bcc: picked.map(r => r.number), from, replyTo }, subj.replace(/\{name\}/g, "Valued Client"), text)) }];
+    if (window.nm && window.nm.saveFiles) window.nm.saveFiles(files);
+    else files.forEach(f => download(f.name, atob(f.base64), "message/rfc822"));
+  } else if (asDrafts) {
     const files = picked.map((r, i) => ({ name: `${String(i + 1).padStart(2, "0")} ${r.name.replace(/[^\p{L}\p{N} ._-]/gu, "")}.eml`,
-      base64: b64utf8(buildEml(r.number, r.name, personal(subj, r, "Valued Client"), personal(body, r, "Valued Client"))) }));
+      base64: b64utf8(buildEml({ to: r.number, toName: r.name, from, replyTo }, personal(subj, r, "Valued Client"), personal(body, r, "Valued Client"))) }));
     if (window.nm && window.nm.saveFiles) window.nm.saveFiles(files);
     else files.forEach(f => download(f.name, atob(f.base64), "message/rfc822"));
   } else {
     const bcc = picked.map(r => r.number).join(",");
-    const text = body.replace(/\{name\}/g, picked.length === 1 ? (picked[0].first || "Valued Client") : "Valued Client");
-    openUrl(`mailto:?bcc=${encodeURIComponent(bcc)}&subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(text)}`);
+    const text = plainLinks(body.replace(/\{name\}/g, picked.length === 1 ? (picked[0].first || "Valued Client") : "Valued Client"));
+    const url = `mailto:?bcc=${encodeURIComponent(bcc)}&subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(text)}`;
+    if (url.length > 1900 && !confirm("This email link is long, and some email apps cut long links off, losing addresses or text. For big sends use “Create blast draft” instead. Open it anyway?")) return;
+    openUrl(url);
   }
   for (const r of picked) {
-    r.status = "Drafted"; r.note = (asDrafts ? "Draft created " : "Handed to email app ") + fmtTime(now);
+    r.status = "Drafted"; r.note = (mode === "blast" ? "In blast draft (BCC) " : asDrafts ? "Draft created " : "Handed to email app ") + fmtTime(now);
     sentLog.add(r.key + "|" + hash(fpText)); recordSend(r.key, now);
   }
   const gap = Math.max(0, parseFloat($("gapMin").value) || 0) * 60000;
@@ -695,12 +737,12 @@ function download(name, text, type) {
 const csvCell = (s) => '"' + String(s).replace(/"/g, '""') + '"';
 
 // ---------- wiring ----------
-["tags", "cc", "area", "msg", "via", "block", "gapMin", "qStart", "qEnd", "pre1", "pre2", "pre3", "subj", "ebody"].forEach(id => { const v = store.get("f_" + id, null); if (v !== null) $(id).value = v; });
+["tags", "cc", "area", "msg", "via", "block", "gapMin", "qStart", "qEnd", "pre1", "pre2", "pre3", "subj", "ebody", "fromAddr", "replyTo", "eblock"].forEach(id => { const v = store.get("f_" + id, null); if (v !== null) $(id).value = v; });
 ["mobileOnly", "askReply", "quietOn", "whoAll", "whoTagged", "chWa", "chEmail"].forEach(id => { const v = store.get("f_" + id, null); if (v !== null) $(id).checked = v; });
 if (!$("subj").value) $("subj").value = DEFAULT_SUBJECT;
 if (!$("ebody").value) $("ebody").value = DEFAULT_BODY;
 ["tags", "cc", "area", "mobileOnly", "whoAll", "whoTagged", "chWa", "chEmail", "pre1", "pre2", "pre3"].forEach(id => $(id).addEventListener("change", rebuild));
-["subj", "ebody"].forEach(id => $(id).addEventListener("change", save));
+["subj", "ebody", "fromAddr", "replyTo", "eblock"].forEach(id => $(id).addEventListener("change", save));
 $("search").addEventListener("input", render);
 $("inviteBtn").onclick = () => $("inviteFile").click();
 $("inviteFile").onchange = async (e) => {
@@ -766,8 +808,10 @@ $("attachFile").onchange = async (e) => {
 };
 $("clearAttach").onclick = () => { attachments = []; updateChannelUi(); };
 $("resetTpl").onclick = () => { $("subj").value = DEFAULT_SUBJECT; $("ebody").value = DEFAULT_BODY; save(); };
-$("emailDrafts").onclick = () => emailBlock(true);
-$("emailMailto").onclick = () => emailBlock(false);
+$("emailBlast").onclick = () => emailBlock("blast");
+$("emailDrafts").onclick = () => emailBlock("drafts");
+$("emailMailto").onclick = () => emailBlock("mailto");
+$("eblock").addEventListener("input", () => { $("emailBlast").textContent = `Create blast draft (next ${Math.max(1, Math.min(100, parseInt($("eblock").value, 10) || 75))} in BCC)`; });
 ["msg", "via", "block", "gapMin", "qStart", "qEnd", "askReply", "quietOn"].forEach(id => $(id).addEventListener("change", () => { save(); updateProgress(); }));
 $("pick").onclick = () => $("file").click();
 $("file").onchange = (e) => loadFiles([...e.target.files]);
