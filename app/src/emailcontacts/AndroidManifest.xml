@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- EmailContacts: keyword search of mail and contacts only. Drop everything SMS-related. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.SEND_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" tools:node="remove" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+    <uses-feature android:name="android.hardware.telephony" tools:node="remove" />
+    <application android:icon="@android:drawable/ic_dialog_email" tools:replace="android:icon">
+        <activity android:name=".MainActivity" tools:node="remove" />
+        <service android:name=".SendService" tools:node="remove" />
+        <receiver android:name=".SmsStatusReceiver" tools:node="remove" />
+        <receiver android:name=".SmsReplyReceiver" tools:node="remove" />
+        <activity
+            android:name=".MailSearchActivity"
+            android:exported="true"
+            android:label="EmailContacts"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

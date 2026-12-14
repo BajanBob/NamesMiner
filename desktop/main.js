@@ -2,6 +2,9 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require("electron");
 const path = require("path");
 const fs = require("fs");
 let draftFolder = null;
+const pkg = require("./package.json");
+const PLUS = pkg.edition === "plus";
+const TITLE = PLUS ? "Names Miner Plus" : "Names Miner";
 
 const ALLOWED = /^(https:\/\/wa\.me\/|https:\/\/api\.whatsapp\.com\/|whatsapp:\/\/|mailto:)/i;
 
@@ -9,7 +12,7 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
-    title: "Names Miner",
+    title: TITLE,
     backgroundColor: "#F6F4EF",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -42,6 +45,17 @@ ipcMain.handle("save-files", async (e, files) => {
   shell.openPath(draftFolder);
   return { ok: true, folder: draftFolder };
 });
+
+ipcMain.on("edition", (e) => { e.returnValue = PLUS ? "plus" : "standard"; });
+
+if (PLUS) {
+  const mail = require("./mail");
+  let cancelled = false;
+  const progress = (e) => (msg) => { try { e.sender.send("mail-progress", String(msg)); } catch (_) {} };
+  ipcMain.handle("mail-search", async (e, cfg) => { cancelled = false; return mail.searchMail(cfg || {}, progress(e), () => cancelled); });
+  ipcMain.handle("contacts-search", async (e, cfg) => mail.searchContacts(cfg || {}, progress(e)));
+  ipcMain.on("mail-cancel", () => { cancelled = true; });
+}
 
 ipcMain.on("open-external", (_e, url) => {
   if (typeof url === "string" && ALLOWED.test(url)) shell.openExternal(url);

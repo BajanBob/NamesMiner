@@ -42,6 +42,7 @@ class MainActivity : Activity() {
         private const val REQ_HARVEST = 101
         private const val REQ_ATTACH = 102
         private const val REQ_INVITE = 103
+        private const val REQ_MAIL = 104
         private const val INVITE_SMS = "Good day {name}, your KYN Health Passport is ready. Tap {link} and enter your " +
             "National Registration Number to activate it. Your code is {code}. Please don't share it."
         private const val INVITE_EMAIL = "Dear {name},\n\nYour KYN Health Passport is ready.\n\nTap this link and enter your " +
@@ -182,6 +183,7 @@ class MainActivity : Activity() {
         filters.addView(button("Scan contacts") { scan() })
         harvestBtn = button("Load harvested email list (.csv / .txt)") { pickHarvested() }
         filters.addView(harvestBtn)
+        if (BuildConfig.PLUS) filters.addView(button("Search Gmail, Yahoo or other mail by keyword (Plus)") { openMailSearch() })
         filters.addView(button("Load invitation list (KYN Passport codes)") { pickInvites() })
         filters.addView(button("Share KYN codes sent (for the registry)") { shareKynSent() })
         v.addView(filters)
@@ -520,6 +522,15 @@ class MainActivity : Activity() {
         } catch (e: Exception) { "" }
         val found = ContactScanner.emailsIn(text)
         if (found.isEmpty()) { toast("No email addresses found in that file."); return }
+        applyHarvested(found)
+    }
+
+    private fun openMailSearch() {
+        try { startActivityForResult(Intent().setClassName(this, "com.namesminer.app.MailSearchActivity"), REQ_MAIL) }
+        catch (e: Exception) { toast("Mail search is only in Names Miner Plus.") }
+    }
+
+    private fun applyHarvested(found: List<Pair<String, String>>) {
         if (!emailMode()) {
             Store.replaceWithScan(emptyList())
             Store.prefs(this).edit().putString("listChannel", "email").apply()
@@ -917,6 +928,11 @@ class MainActivity : Activity() {
         when (requestCode) {
             REQ_HARVEST -> data.data?.let { loadHarvested(it) }
             REQ_INVITE -> data.data?.let { loadInvites(it) }
+            REQ_MAIL -> {
+                val emails = data.getStringArrayExtra("emails") ?: return
+                val names = data.getStringArrayExtra("names") ?: emptyArray()
+                applyHarvested(emails.mapIndexed { i, e -> e.lowercase() to (names.getOrNull(i) ?: "") })
+            }
             REQ_ATTACH -> {
                 val uris = mutableListOf<Uri>()
                 data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }

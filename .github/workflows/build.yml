@@ -20,11 +20,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - run: gradle :app:assembleStandardDebug :app:assemblePlusDebug :app:assembleEmailcontactsDebug --no-daemon --stacktrace
       - run: |
           mkdir out
-          cp app/build/outputs/apk/debug/app-debug.apk out/NamesMiner.apk
-          cd out && zip NamesMiner-Android-APK.zip NamesMiner.apk
+          cp app/build/outputs/apk/standard/debug/app-standard-debug.apk out/NamesMiner.apk
+          cp app/build/outputs/apk/plus/debug/app-plus-debug.apk out/NamesMinerPlus.apk
+          cp app/build/outputs/apk/emailcontacts/debug/app-emailcontacts-debug.apk out/EmailContacts.apk
+          cd out
+          zip NamesMiner-Android-APK.zip NamesMiner.apk
+          zip NamesMinerPlus-Android-APK.zip NamesMinerPlus.apk
+          zip EmailContacts-Android-APK.zip EmailContacts.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -54,6 +59,9 @@ jobs:
       - run: npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - run: npm run ${{ matrix.script }}:plus
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -63,6 +71,11 @@ jobs:
             desktop/dist/*.AppImage
             desktop/dist/*.deb
             desktop/dist/*.tar.gz
+            desktop/dist-plus/*.exe
+            desktop/dist-plus/*.zip
+            desktop/dist-plus/*.AppImage
+            desktop/dist-plus/*.deb
+            desktop/dist-plus/*.tar.gz
 
   email-tool:
     runs-on: windows-latest
@@ -103,4 +116,4 @@ jobs:
           gh release delete latest -y --cleanup-tag || true
           gh release create latest artifacts/* \
             --title "Names Miner – latest builds" \
-            --notes "Android: NamesMiner.apk (or the APK zip). Windows: NamesMiner-Windows-Setup.exe (installer), NamesMiner-Windows-Portable.exe (no install) or NamesMiner-Windows.zip. Linux: NamesMiner-Linux.AppImage, .deb or .tar.gz. Any device: NamesMiner-Web.html opens in a browser. Email contacts tool: EmailContacts-Tool.zip (Windows .exe + Python script). Built from ${{ github.sha }}."
+            --notes "Names Miner Plus (keyword search of Gmail, Yahoo and other mail: Inbox, Sent/Outbox, contacts): NamesMinerPlus-Android-APK.zip, NamesMinerPlus-Windows-Setup.exe, NamesMinerPlus-Windows-Portable.exe, NamesMinerPlus-Windows.zip, NamesMinerPlus-Linux.*. EmailContacts on the phone: EmailContacts-Android-APK.zip. Android: NamesMiner.apk (or the APK zip). Windows: NamesMiner-Windows-Setup.exe (installer), NamesMiner-Windows-Portable.exe (no install) or NamesMiner-Windows.zip. Linux: NamesMiner-Linux.AppImage, .deb or .tar.gz. Any device: NamesMiner-Web.html opens in a browser. Email contacts tool: EmailContacts-Tool.zip (Windows .exe + Python script). Built from ${{ github.sha }}."

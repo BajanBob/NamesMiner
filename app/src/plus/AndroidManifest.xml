@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Names Miner Plus: reads mail over IMAP (sign-in with an app password). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application>
+        <activity
+            android:name=".MailSearchActivity"
+            android:exported="false"
+            android:label="Search mail"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

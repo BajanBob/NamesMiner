@@ -102,3 +102,22 @@ Names Miner sends KYN Passport codes made by the KYN registry tool (`server/tool
 - **Email blast** (computer): *Create blast draft* makes one email with the next **75** (adjustable, up to 100) recipients in BCC, then waits the good-neighbour gap before the next 75. On the phone, *Emails per blast* (default 75) sets the BCC size.
 - **Send as / Replies go to** (computer): blast and per-person drafts carry a `From` and a `Reply-To` address, so replies go to e.g. admin@coopmed.com. `From` only works for an address your email account is allowed to send as (Outlook: a shared mailbox or "Send As" permission; Gmail: Settings › Accounts › Send mail as). Otherwise the email app sends from your own account; `Reply-To` still routes replies.
 - **Clickable links:** write `https://…` or `[Sign up here](https://…)`. Drafts are sent as HTML with real links plus a plain-text copy; the phone and email-link options send "Sign up here: https://…", which email apps turn into a link.
+
+## Names Miner Plus and EmailContacts (v1.6)
+
+**Names Miner Plus** is Names Miner with keyword search of a mail account added. It finds everyone who sent you, received from you, or was copied on emails containing your keywords, then lets you message them.
+
+- Works with Gmail and Google Workspace, Yahoo, iCloud, AOL, Zoho and any IMAP provider worldwide. Sign in with an **app password**, which is used for that search only and never saved.
+- Keywords are matched in the **subject, body, from, to and cc**; tick any combination.
+- Folders: **Inbox**, **Sent / Outbox**, Drafts, Archive, or all other folders. Trash, spam and Gmail's "All Mail" are skipped, and the same message is never counted twice.
+- Contacts:
+  - **Computer:** Yahoo and iCloud address books are read and filtered by keyword. Gmail contacts can't be read with an app password, so export them from contacts.google.com as a vCard file and drop it in step 1.
+  - **Phone:** contacts synced from Gmail, Yahoo, Outlook and Samsung accounts are searched directly.
+- Results show each person's email, name, how many matching emails, from/to/cc counts, keywords and last date.
+  - **Use as email list** selects them for the 75-per-blast email sending.
+  - Export people or messages as CSV.
+- Downloads:
+  - Phone: `NamesMinerPlus-Android-APK.zip`. It installs alongside Names Miner.
+  - Computer: `NamesMinerPlus-Windows-Setup.exe`, `-Portable.exe`, `.zip`, or `NamesMinerPlus-Linux.*`.
+
+**EmailContacts for Android** (`EmailContacts-Android-APK.zip`) is the same search as a small phone app with no SMS permissions. You can share the results as CSV or copy the selected addresses to paste into Bcc. It doesn't read mailbox (.mbox) files or WhatsApp chat exports; for those, use `EmailContacts-Tool.zip` on the computer.

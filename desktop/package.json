@@ -1,7 +1,7 @@
 {
   "name": "names-miner-desktop",
   "productName": "Names Miner",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Find tagged clients in a contacts export and message them via WhatsApp",
   "main": "main.js",
   "author": {
@@ -12,7 +12,9 @@
   "scripts": {
     "start": "electron .",
     "dist:win": "electron-builder --win --x64 --publish never",
-    "dist:linux": "electron-builder --linux --x64 --publish never"
+    "dist:linux": "electron-builder --linux --x64 --publish never",
+    "dist:win:plus": "electron-builder --win --x64 --publish never -c builder-plus.js",
+    "dist:linux:plus": "electron-builder --linux --x64 --publish never -c builder-plus.js"
   },
   "devDependencies": {
     "electron": "33.2.1",
@@ -24,7 +26,8 @@
     "files": [
       "main.js",
       "preload.js",
-      "index.html"
+      "index.html",
+      "mail.js"
     ],
     "directories": {
       "output": "dist"
@@ -61,5 +64,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/BajanBob/NamesMiner.git"
+  },
+  "dependencies": {
+    "imapflow": "2.12.4"
   }
 }

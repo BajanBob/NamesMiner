@@ -39,6 +39,10 @@
   .small { font-size:12px; color:var(--muted); }
   .progress { background:var(--teal-l); border-radius:10px; padding:10px 12px; font-size:14px; }
   a.link { color:var(--teal); cursor:pointer; text-decoration:underline; background:none; border:none; padding:0; min-height:0; font-weight:600; }
+  .plus { flex:1 1 100%; border-color:var(--teal); }
+  .plus .fields { display:flex; flex-wrap:wrap; gap:6px 16px; }
+  .plus details summary { cursor:pointer; font-weight:600; }
+  .err { color:var(--bad); }
 </style>
 </head>
 <body>
@@ -47,6 +51,78 @@
   <p id="countLine"></p>
 </header>
 <main>
+  <section class="panel plus" id="plusPanel" hidden aria-labelledby="hPlus">
+    <h2 id="hPlus">Plus · Search Gmail, Yahoo and other mail by keyword</h2>
+    <p class="note">Finds everyone who sent you, received from you, or was copied on emails containing your keywords. It searches Inbox and Sent (outbox) folders and the account's contacts, then lets you message the people it finds. The password is used for this search only and is never saved.</p>
+    <div class="row">
+      <label>Account
+        <select id="mProvider">
+          <option value="gmail">Gmail / Google Workspace</option>
+          <option value="yahoo">Yahoo Mail</option>
+          <option value="icloud">iCloud Mail</option>
+          <option value="aol">AOL Mail</option>
+          <option value="zoho">Zoho Mail</option>
+          <option value="other">Other (IMAP)</option>
+        </select></label>
+      <label>Email address<input type="email" id="mUser" placeholder="you@gmail.com" autocomplete="username"></label>
+      <label>App password<input type="password" id="mPass" placeholder="16-character app password" autocomplete="current-password"></label>
+    </div>
+    <div class="row" id="mHostRow" hidden>
+      <label>IMAP server<input type="text" id="mHost" placeholder="imap.example.com"></label>
+      <label>Port<input type="number" id="mPort" value="993"></label>
+      <label>Address book (CardDAV) address, optional<input type="text" id="mDav" placeholder="https://contacts.example.com"></label>
+    </div>
+    <p class="note" id="mHelp"></p>
+    <label>Keywords (comma separated; blank = every message in the date range)
+      <input type="text" id="mKeywords" placeholder="e.g. TriSecure, Coopmed, health insurance"></label>
+    <div class="fields" role="group" aria-label="Look for keywords in">
+      <span class="small">Look in:</span>
+      <label class="inline"><input type="checkbox" id="fSubject" checked> Subject</label>
+      <label class="inline"><input type="checkbox" id="fBody" checked> Body text</label>
+      <label class="inline"><input type="checkbox" id="fFrom" checked> From</label>
+      <label class="inline"><input type="checkbox" id="fTo" checked> To</label>
+      <label class="inline"><input type="checkbox" id="fCc" checked> Cc</label>
+    </div>
+    <div class="fields" role="group" aria-label="Folders">
+      <span class="small">Folders:</span>
+      <label class="inline"><input type="checkbox" id="bInbox" checked> Inbox</label>
+      <label class="inline"><input type="checkbox" id="bSent" checked> Sent / Outbox</label>
+      <label class="inline"><input type="checkbox" id="bDrafts"> Drafts</label>
+      <label class="inline"><input type="checkbox" id="bArchive"> Archive</label>
+      <label class="inline"><input type="checkbox" id="bOther"> All other folders</label>
+      <label class="inline"><input type="checkbox" id="mContacts" checked> Account contacts</label>
+    </div>
+    <div class="row">
+      <label>Only mail since (optional)<input type="date" id="mSince"></label>
+      <label>Most messages per folder<input type="number" id="mMax" min="1" max="50000" value="5000"></label>
+      <label class="inline"><input type="checkbox" id="mSkipAuto" checked> Leave out no-reply and newsletter senders</label>
+    </div>
+    <div class="row">
+      <button class="primary" type="button" id="mGo">Search</button>
+      <button type="button" id="mStop" disabled>Stop</button>
+    </div>
+    <div class="progress" id="mStatus">Enter the account and keywords, then press Search.</div>
+    <div id="mResults" hidden>
+      <div class="row">
+        <button type="button" class="primary" id="mUse">Use selected as email list</button>
+        <button type="button" id="mAddContacts">Add contacts found to step 1</button>
+        <button type="button" id="mExportPeople">Export people (.csv)</button>
+        <button type="button" id="mExportMsgs">Export messages (.csv)</button>
+      </div>
+      <input type="text" id="mFilter" placeholder="Filter results…" aria-label="Filter results">
+      <div class="scroll" style="max-height:340px;min-height:120px">
+        <table>
+          <thead><tr><th scope="col"><input type="checkbox" id="mAll" checked aria-label="Select all"></th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Emails</th><th scope="col">From / To / Cc</th><th scope="col">Keywords</th><th scope="col">Last</th></tr></thead>
+          <tbody id="mRows"></tbody>
+        </table>
+      </div>
+      <details><summary id="mMsgSummary">Matching messages</summary>
+        <div class="scroll" style="max-height:300px;min-height:80px"><table>
+          <thead><tr><th scope="col">Date</th><th scope="col">Folder</th><th scope="col">From</th><th scope="col">To / Cc</th><th scope="col">Subject</th><th scope="col">Keywords</th></tr></thead>
+          <tbody id="mMsgRows"></tbody></table></div>
+      </details>
+    </div>
+  </section>
   <section class="panel side" aria-labelledby="h1s">
     <h2 id="h1s">1 · Load contacts</h2>
     <div class="drop" id="drop">
@@ -872,6 +948,117 @@ $("copyNums").onclick = async () => {
   const t = rows.filter(r => r.selected).map(r => r.kind === "email" ? r.number : (r.wa ? "+" + r.wa : r.number)).join("\n");
   try { await navigator.clipboard.writeText(t); alert("Numbers copied."); } catch (e) { prompt("Copy these numbers:", t.replace(/\n/g, ", ")); }
 };
+// ---------- Names Miner Plus: mail and contacts search ----------
+const PLUS = !!(window.nm && window.nm.edition === "plus");
+let mPeople = [], mMessages = [], mCards = [], mRunning = false;
+const HELP = {
+  gmail: "Gmail: turn on 2-Step Verification, then make an app password at myaccount.google.com/apppasswords. Gmail contacts can't be read with an app password; export them from contacts.google.com as vCard and drop the file in step 1.",
+  yahoo: "Yahoo: Account Info › Account security › Generate app password. Searches mail and the Yahoo address book.",
+  icloud: "iCloud: appleid.apple.com › Sign-In and Security › App-Specific Passwords. Searches mail and iCloud contacts.",
+  aol: "AOL: Account security › Generate app password.",
+  zoho: "Zoho: enable IMAP in Mail settings and use an app-specific password. Export contacts as vCard for step 1.",
+  other: "Any provider that offers IMAP: enter its server name (port 993, SSL). Add its CardDAV address to include contacts."
+};
+function mUpdateProvider() {
+  const p = $("mProvider").value;
+  $("mHostRow").hidden = p !== "other";
+  $("mHelp").textContent = HELP[p] || "";
+  $("mUser").placeholder = { gmail: "you@gmail.com", yahoo: "you@yahoo.com", icloud: "you@icloud.com", aol: "you@aol.com", zoho: "you@zoho.com", other: "you@example.com" }[p];
+}
+const mFmtDate = (t) => t ? new Date(t).toISOString().slice(0, 10) : "";
+function mShown() { const q = $("mFilter").value.trim().toLowerCase(); return mPeople.filter(p => !q || (p.name + " " + p.email + " " + p.keywords.join(" ")).toLowerCase().includes(q)); }
+function mRender() {
+  $("mResults").hidden = !mPeople.length && !mMessages.length && !mCards.length;
+  $("mRows").innerHTML = mShown().slice(0, 3000).map(p => `<tr><td><input type="checkbox" data-m="${esc(p.email)}" ${p.sel ? "checked" : ""} aria-label="Select ${esc(p.email)}"></td><td>${esc(p.name)}</td><td>${esc(p.email)}</td><td>${p.count}</td><td>${p.from} / ${p.to} / ${p.cc}</td><td>${esc(p.keywords.join(", "))}</td><td>${mFmtDate(p.last)}</td></tr>`).join("")
+    || `<tr><td colspan="7" class="note">No people found.</td></tr>`;
+  $("mMsgSummary").textContent = `Matching messages (${mMessages.length})`;
+  $("mMsgRows").innerHTML = mMessages.slice(0, 1000).map(m => `<tr><td>${mFmtDate(m.date)}</td><td>${esc(m.folders.join(", "))}</td><td>${esc(m.from)}</td><td>${esc([m.to, m.cc].filter(Boolean).join("; ").slice(0, 200))}</td><td>${esc(m.subject)}</td><td>${esc(m.keywords.join(", "))}</td></tr>`).join("");
+  $("mAddContacts").hidden = !mCards.length;
+}
+async function mSearch() {
+  if (mRunning) return;
+  const cfg = {
+    provider: $("mProvider").value, user: $("mUser").value.trim(), pass: $("mPass").value,
+    host: $("mProvider").value === "other" ? $("mHost").value.trim() : "", port: $("mPort").value, davUrl: $("mDav").value.trim(),
+    keywords: $("mKeywords").value.split(",").map(k => k.trim()).filter(Boolean),
+    fields: [["fSubject", "subject"], ["fBody", "body"], ["fFrom", "from"], ["fTo", "to"], ["fCc", "cc"]].filter(([id]) => $(id).checked).map(([, f]) => f),
+    folders: { inbox: $("bInbox").checked, sent: $("bSent").checked, drafts: $("bDrafts").checked, archive: $("bArchive").checked, other: $("bOther").checked },
+    since: $("mSince").value || null, max: $("mMax").value, skipAutomated: $("mSkipAuto").checked, skipMe: true
+  };
+  if (!cfg.user || !cfg.pass) { $("mStatus").innerHTML = '<span class="err">Enter the email address and its app password.</span>'; return; }
+  ["mProvider", "mUser", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => store.set("m_" + id, $(id).value));
+  mRunning = true; $("mGo").disabled = true; $("mStop").disabled = false;
+  window.nm.onMailProgress(t => { $("mStatus").textContent = t; });
+  const notes = [];
+  try {
+    const anyFolder = Object.values(cfg.folders).some(Boolean);
+    if (anyFolder) {
+      const r = await window.nm.mailSearch(cfg);
+      if (!r.ok) { $("mStatus").innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+      mMessages = r.messages;
+      mPeople = r.people.map(p => ({ ...p, sel: true }));
+      notes.push(`${r.messages.length} matching message${r.messages.length === 1 ? "" : "s"} in ${r.folders.join(", ")}; ${r.people.length} people.` + (r.truncated ? " Some folders had more matches than the limit; the newest were kept." : "") + (r.cancelled ? " Stopped early." : ""));
+    }
+    if ($("mContacts").checked) {
+      const c = await window.nm.contactsSearch(cfg);
+      if (!c.ok) notes.push("Contacts: " + c.error);
+      else {
+        const kws = cfg.keywords.map(k => k.toLowerCase());
+        mCards = c.cards.filter(t => !kws.length || kws.some(k => t.toLowerCase().includes(k)));
+        const got = parseVCF(mCards.join("\r\n"));
+        const known = new Map(mPeople.map(p => [p.email, p]));
+        for (const ct of got) for (const e of ct.emails || []) {
+          const a = e.toLowerCase(), nm = ct.display || ct.names[0] || "";
+          if (known.has(a)) { const p = known.get(a); if (!p.keywords.includes("contact")) p.keywords.push("contact"); if (!p.name) p.name = nm; continue; }
+          const p = { email: a, name: nm, count: 0, from: 0, to: 0, cc: 0, last: 0, folders: [], keywords: ["contact"], sel: true };
+          known.set(a, p); mPeople.push(p);
+        }
+        notes.push(`${mCards.length} of ${c.cards.length} address-book contacts match.`);
+      }
+    } else mCards = [];
+  } catch (e) {
+    $("mStatus").innerHTML = `<span class="err">${esc(e.message || e)}</span>`; return;
+  } finally {
+    mRunning = false; $("mGo").disabled = false; $("mStop").disabled = true; $("mPass").value = "";
+  }
+  $("mStatus").textContent = notes.join(" ") + " The password was cleared.";
+  mRender();
+}
+if (PLUS) {
+  $("plusPanel").hidden = false;
+  document.title = "Names Miner Plus";
+  document.querySelector("header h1").textContent = "Names Miner Plus";
+  ["mProvider", "mUser", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => { const v = store.get("m_" + id, null); if (v !== null) $(id).value = v; });
+  mUpdateProvider();
+  $("mProvider").onchange = mUpdateProvider;
+  $("mGo").onclick = mSearch;
+  $("mPass").addEventListener("keydown", e => { if (e.key === "Enter") mSearch(); });
+  $("mStop").onclick = () => { window.nm.mailCancel(); $("mStatus").textContent = "Stopping after the current step…"; };
+  $("mFilter").oninput = mRender;
+  $("mAll").onchange = (e) => { mShown().forEach(p => p.sel = e.target.checked); mRender(); };
+  $("mRows").addEventListener("change", e => { const a = e.target.dataset.m; if (a) { const p = mPeople.find(x => x.email === a); if (p) p.sel = e.target.checked; } });
+  $("mUse").onclick = () => {
+    const sel = mPeople.filter(p => p.sel);
+    if (!sel.length) { alert("Tick at least one person."); return; }
+    harvested = sel.map(p => [p.email, p.name || ""]);
+    $("chEmail").checked = true; updateChannelUi(); rebuild();
+    alert(`${sel.length} addresses loaded and selected for email. Everyone else was unticked.`);
+    $("emailBox").scrollIntoView({ behavior: "smooth" });
+  };
+  $("mAddContacts").onclick = () => {
+    const got = parseVCF(mCards.join("\r\n"));
+    contacts = contacts.concat(got); store.set("contacts", contacts); rebuild();
+    alert(`${got.length} contacts added to the list (with their numbers and emails). Use "All contacts" or your tags to choose who to message.`);
+  };
+  $("mExportPeople").onclick = () => {
+    const lines = ["Email,Name,Emails,As sender,As recipient,As cc,Keywords,Folders,Last email"].concat(mPeople.map(p => [p.email, p.name, p.count, p.from, p.to, p.cc, p.keywords.join("; "), p.folders.join("; "), mFmtDate(p.last)].map(csvCell).join(",")));
+    download("names-miner-plus-people.csv", "\uFEFF" + lines.join("\r\n"), "text/csv");
+  };
+  $("mExportMsgs").onclick = () => {
+    const lines = ["Date,Folder,From,To,Cc,Subject,Keywords"].concat(mMessages.map(m => [mFmtDate(m.date), m.folders.join("; "), m.from, m.to, m.cc, m.subject, m.keywords.join("; ")].map(csvCell).join(",")));
+    download("names-miner-plus-messages.csv", "\uFEFF" + lines.join("\r\n"), "text/csv");
+  };
+}
 render();
 tickLoop();
 </script>
