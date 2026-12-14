@@ -34,6 +34,13 @@ import os
 import re
 import sys
 import zipfile
+import json
+import time
+import urllib.parse
+import urllib.request
+import urllib.error
+import webbrowser
+from email.message import EmailMessage
 from email.header import decode_header, make_header
 
 HEADER_FIELDS = ["FROM", "TO", "CC", "BCC", "REPLY-TO", "DATE", "MESSAGE-ID", "SUBJECT"]
@@ -361,6 +368,208 @@ WA_LINE = re.compile(
     r"\s*(?:-|–)?\s*(?P<who>[^:]{1,80}?):\s(?P<text>.*)$")
 
 
+# ---------- Microsoft 365 / Outlook.com (Microsoft sign-in + Microsoft Graph) ----------
+# Microsoft no longer accepts passwords or app passwords over IMAP, so this signs in on Microsoft's own page
+# with a one-time code (two-step verification works). Nothing is saved.
+MS_SCOPE = "offline_access User.Read Mail.Read Contacts.Read"
+
+
+class MsError(Exception):
+    pass
+
+
+def _ms_tenant(user):
+    d = user.split("@")[-1].lower() if "@" in user else ""
+    return "consumers" if re.fullmatch(r"(outlook|hotmail|live|msn|passport)\.[a-z.]+", d) else (d or "organizations")
+
+
+def _ms_friendly(code, desc):
+    d = desc or ""
+    if re.search(r"AADSTS7000218|AADSTS700025|public client", d, re.I):
+        return "In the app registration, turn on Authentication > Allow public client flows, then Save, and try again."
+    if re.search(r"AADSTS700016|not found in the directory", d, re.I):
+        return "That App (client) ID wasn't found for this organisation. Copy it again from the app registration."
+    if re.search(r"AADSTS65001|AADSTS90094|consent", d, re.I):
+        return "The organisation hasn't approved the app yet. In the app registration open API permissions and press Grant admin consent."
+    if code == "authorization_declined":
+        return "The Microsoft sign-in was cancelled."
+    if code == "expired_token":
+        return "The sign-in code expired before it was used. Run the tool again."
+    return "Microsoft sign-in failed: " + ((d.splitlines() or [code or "unknown error"])[0])
+
+
+def _post(url, form):
+    req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode(), headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:
+            return e.code, {}
+
+
+def ms_sign_in(user, client_id):
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", client_id or ""):
+        raise MsError("Give the App (client) ID from your Microsoft app registration (--client-id). See the README for the 5-minute setup.")
+    base = f"https://login.microsoftonline.com/{urllib.parse.quote(_ms_tenant(user))}/oauth2/v2.0"
+    st, dc = _post(base + "/devicecode", {"client_id": client_id, "scope": MS_SCOPE})
+    if st != 200 or "device_code" not in dc:
+        raise MsError(_ms_friendly(dc.get("error"), dc.get("error_description")))
+    uri = dc.get("verification_uri", "https://microsoft.com/devicelogin")
+    print(f"\nSign in with Microsoft:\n  1. Open {uri}  (opening it for you now)\n  2. Enter the code  {dc['user_code']}\n  3. Sign in as {user}\nWaiting…")
+    try:
+        webbrowser.open(uri)
+    except Exception:
+        pass
+    wait = int(dc.get("interval", 5))
+    until = time.time() + int(dc.get("expires_in", 900))
+    while time.time() < until:
+        time.sleep(wait)
+        st, tok = _post(base + "/token", {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "client_id": client_id, "device_code": dc["device_code"]})
+        if st == 200 and "access_token" in tok:
+            print("Signed in with Microsoft.")
+            return tok["access_token"]
+        err = tok.get("error")
+        if err == "authorization_pending":
+            continue
+        if err == "slow_down":
+            wait += 5
+            continue
+        raise MsError(_ms_friendly(err, tok.get("error_description")))
+    raise MsError(_ms_friendly("expired_token", None))
+
+
+def graph_get(token, path):
+    url = path if path.startswith("http") else "https://graph.microsoft.com/v1.0" + path
+    for attempt in range(6):
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 503, 504) and attempt < 5:
+                time.sleep(int(e.headers.get("Retry-After") or 5))
+                continue
+            try:
+                msg = json.loads(e.read() or b"{}").get("error", {}).get("message", "")
+            except Exception:
+                msg = ""
+            if e.code == 401:
+                raise MsError("Microsoft refused access to the mailbox. Check Mail.Read and Contacts.Read are granted (API permissions > Grant admin consent).")
+            raise MsError(msg or f"Microsoft answered {e.code}")
+    raise MsError("Microsoft is busy (too many requests). Try again in a few minutes.")
+
+
+def _kql(k):
+    v = re.sub(r'["\\]', " ", k).strip()
+    return f'\\"{v}\\"' if re.search(r"\s", v) else v
+
+
+def scan_microsoft(user, client_id, col, folders=None, fields=("name", "subject", "body"), include_contacts=True, max_per_folder=20000):
+    token = ms_sign_in(user, client_id)
+    me = graph_get(token, "/me?$select=mail,userPrincipalName")
+    col.own |= {x.lower() for x in (me.get("mail"), me.get("userPrincipalName")) if x}
+    # Folders: well-known names (inbox, sentitems, outbox, drafts, archive) or display names; default Inbox + Sent Items + Outbox.
+    wanted = folders or ["inbox", "sentitems", "outbox"]
+    found = []
+    allf = None
+    for name in wanted:
+        try:
+            f = graph_get(token, f"/me/mailFolders/{urllib.parse.quote(name)}?$select=id,displayName")
+            found.append((f["id"], f.get("displayName", name)))
+            continue
+        except MsError:
+            pass
+        if allf is None:
+            allf, nxt = [], "/me/mailFolders?$top=100&$select=id,displayName"
+            while nxt:
+                page = graph_get(token, nxt)
+                allf += page.get("value", [])
+                nxt = page.get("@odata.nextLink")
+        hit = [f for f in allf if f.get("displayName", "").lower() == name.lower()]
+        if hit:
+            found.append((hit[0]["id"], hit[0]["displayName"]))
+        else:
+            print(f"  (no folder called {name}; skipped)")
+    props = []
+    if "subject" in fields:
+        props.append("subject")
+    if "body" in fields:
+        props.append("body")
+    if "name" in fields:
+        props += ["from", "to", "cc"]
+    sel = "$select=subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId"
+    runs = col.keywords or [None]
+    seen = {}   # message id -> addresses, so a message found by a second keyword only adds that keyword
+    for fid, fname in found:
+        for kw in runs:
+            if kw is None:
+                nxt = f"/me/mailFolders/{fid}/messages?$top=250&{sel}"
+            else:
+                q = " OR ".join(f"{p}:{_kql(kw)}" for p in props)
+                nxt = f"/me/mailFolders/{fid}/messages?$search=" + urllib.parse.quote(f'"{q}"') + f"&$top=250&{sel}"
+            n = 0
+            while nxt and n < max_per_folder:
+                page = graph_get(token, nxt)
+                for m in page.get("value", []):
+                    mid = m.get("internetMessageId") or m.get("id")
+                    n += 1
+                    if mid in seen:
+                        if kw:
+                            for addr in seen[mid]:
+                                if addr in col.people:
+                                    col.people[addr]["keywords"].add(kw.lower())
+                        continue
+                    seen[mid] = [((i or {}).get("emailAddress") or {}).get("address", "").lower()
+                                 for i in [m.get("from")] + (m.get("toRecipients") or []) + (m.get("ccRecipients") or []) + (m.get("bccRecipients") or [])]
+                    msg = EmailMessage()
+
+                    def put(header, items):
+                        vals = [email.utils.formataddr((i["emailAddress"].get("name") or "", i["emailAddress"].get("address") or ""))
+                                for i in items if i and i.get("emailAddress", {}).get("address")]
+                        if vals:
+                            msg[header] = ", ".join(vals)
+                    put("From", [m.get("from")])
+                    put("To", m.get("toRecipients") or [])
+                    put("Cc", m.get("ccRecipients") or [])
+                    put("Bcc", m.get("bccRecipients") or [])
+                    put("Reply-To", m.get("replyTo") or [])
+                    msg["Subject"] = (m.get("subject") or "").replace("\r", " ").replace("\n", " ")
+                    if m.get("internetMessageId"):
+                        msg["Message-ID"] = m["internetMessageId"]
+                    when = m.get("receivedDateTime") or m.get("sentDateTime")
+                    if when:
+                        try:
+                            from datetime import datetime
+                            msg["Date"] = email.utils.format_datetime(datetime.fromisoformat(when.replace("Z", "+00:00")))
+                        except Exception:
+                            pass
+                    col.add_message(msg, source=f"Microsoft 365: {fname}", prefound=[kw.lower()] if kw else [])
+                nxt = page.get("@odata.nextLink")
+            print(f"  {fname}: {n} message(s){' matching ' + kw if kw else ''}")
+    if include_contacts:
+        nxt, matched = "/me/contacts?$top=500&$select=displayName,emailAddresses,companyName,personalNotes,mobilePhone,businessPhones,homePhones", 0
+        while nxt:
+            page = graph_get(token, nxt)
+            for c in page.get("value", []):
+                emails = [e.get("address", "").strip().lower() for e in c.get("emailAddresses", []) if e.get("address")]
+                text = " ".join([c.get("displayName") or "", c.get("companyName") or "", c.get("personalNotes") or ""] + emails).lower()
+                kws = [k for k in col.keywords if k in text]
+                if col.keywords and not kws:
+                    continue
+                matched += 1
+                for e in emails:
+                    if col._keep(e):
+                        col._add(c.get("displayName") or "", e, "in_text", None, kws, "Microsoft 365 contacts")
+                for ph in [c.get("mobilePhone")] + (c.get("businessPhones") or []) + (c.get("homePhones") or []):
+                    if ph:
+                        col.add_phone(c.get("displayName") or "", ph, kws, "Microsoft 365 contacts")
+            nxt = page.get("@odata.nextLink")
+        print(f"  Contacts: {matched} matched")
+
+
 def _wa_lines(path):
     if path.lower().endswith(".zip"):
         with zipfile.ZipFile(path) as z:
@@ -411,11 +620,15 @@ def fail(message, interactive):
 def interactive_args():
     """Ask simple questions when started by double-click (no arguments)."""
     print("Names Miner: contact harvester\n")
-    print("Where should I look?\n  1) An email account (Gmail, Yahoo, Outlook, company mail…)\n"
-          "  2) An exported .mbox file\n  3) A folder of .eml files\n  4) A WhatsApp chat export (.txt or .zip)")
-    choice = input("Choose 1-4 [1]: ").strip() or "1"
+    print("Where should I look?\n  1) An email account with an app password (Gmail, Yahoo, iCloud, AOL, other IMAP)\n"
+          "  2) An exported .mbox file\n  3) A folder of .eml files\n  4) A WhatsApp chat export (.txt or .zip)\n"
+          "  5) Microsoft 365 / Outlook (e.g. admin@coopmed.com; sign in with Microsoft)")
+    choice = input("Choose 1-5 [1]: ").strip() or "1"
     args = []
-    if choice == "2":
+    if choice == "5":
+        args += ["--microsoft", input("Microsoft 365 email address: ").strip(),
+                 "--client-id", input("App (client) ID from the app registration: ").strip()]
+    elif choice == "2":
         args += ["--mbox", input("Path to the .mbox file: ").strip().strip('"')]
     elif choice == "3":
         args += ["--eml-dir", input("Path to the folder: ").strip().strip('"')]
@@ -452,6 +665,10 @@ def main():
     ap.add_argument("--no-ssl", action="store_true", help="Plain IMAP on port 143 (not recommended)")
     ap.add_argument("--user", help="IMAP login (usually the full email address); your own address is never listed")
     ap.add_argument("--folder", action="append", help="Only these IMAP folders (repeatable). Default: all mail (Gmail: All Mail)")
+    ap.add_argument("--microsoft", metavar="ADDRESS", help="Microsoft 365 / Outlook.com mailbox to search, e.g. admin@coopmed.com (signs in on Microsoft's page)")
+    ap.add_argument("--client-id", default=os.environ.get("NM_MS_CLIENT_ID", ""), help="App (client) ID of your Microsoft app registration (see README)")
+    ap.add_argument("--ms-folder", action="append", help="Microsoft folders (repeatable): inbox, sentitems, outbox, drafts, archive or a folder name. Default: inbox, sentitems, outbox")
+    ap.add_argument("--no-contacts", action="store_true", help="Microsoft: don't search the mailbox's contacts")
     ap.add_argument("--mbox", action="append", default=[], help="Exported .mbox file (repeatable)")
     ap.add_argument("--eml-dir", action="append", default=[], help="Folder of .eml files (repeatable)")
     ap.add_argument("--whatsapp", action="append", default=[], help="WhatsApp Export chat file, .txt or .zip (repeatable)")
@@ -461,13 +678,13 @@ def main():
     ap.add_argument("--out", default="harvested-contacts.csv", help="Output CSV (a .txt list, and a -phones.csv for WhatsApp, are written beside it)")
     a = ap.parse_args()
 
-    if not (a.imap or a.mbox or a.eml_dir or a.whatsapp):
-        ap.error("give at least one source: --imap HOST, --mbox FILE, --eml-dir FOLDER or --whatsapp FILE")
+    if not (a.imap or a.microsoft or a.mbox or a.eml_dir or a.whatsapp):
+        ap.error("give at least one source: --imap HOST, --microsoft ADDRESS, --mbox FILE, --eml-dir FOLDER or --whatsapp FILE")
     fields = [f.strip().lower() for f in a.keyword_in.split(",") if f.strip().lower() in ALL_FIELDS] or list(ALL_FIELDS)
     if not a.keyword and not a.target and not a.whatsapp:
-        a.target = [a.user or "admin@coopmed.com"]
+        a.target = [a.user or a.microsoft or "admin@coopmed.com"]
         print(f"No keywords given: listing everyone who emailed, or was emailed by, {a.target[0]}.")
-    own = [a.user] if a.user else []
+    own = [x for x in (a.user, a.microsoft) if x]
     col = Collector(a.target, own, a.keyword, fields, a.skip_automated, a.exclude_domain, a.addresses_in_text)
 
     if a.imap:
@@ -482,6 +699,13 @@ def main():
                  "2-step verification on). Microsoft 365 may need IMAP turned on by the admin.", interactive)
         except OSError as e:
             fail(f"Couldn't reach {a.imap}: {e}", interactive)
+    if a.microsoft:
+        try:
+            scan_microsoft(a.microsoft, a.client_id.strip(), col, a.ms_folder, fields, not a.no_contacts)
+        except MsError as e:
+            fail(str(e), interactive)
+        except OSError as e:
+            fail(f"Couldn't reach Microsoft: {e}", interactive)
     for p in a.mbox:
         if not os.path.isfile(p):
             fail(f"Can't find the mailbox file: {p}", interactive)

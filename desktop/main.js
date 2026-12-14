@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, shell, ipcMain, dialog, clipboard } = require("electron");
 const path = require("path");
 const fs = require("fs");
 let draftFolder = null;
@@ -52,7 +52,9 @@ if (PLUS) {
   const mail = require("./mail");
   let cancelled = false;
   const progress = (e) => (msg) => { try { e.sender.send("mail-progress", String(msg)); } catch (_) {} };
-  ipcMain.handle("mail-search", async (e, cfg) => { cancelled = false; return mail.searchMail(cfg || {}, progress(e), () => cancelled); });
+  // Microsoft sign-in: copy the one-time code and open Microsoft's own sign-in page.
+  const hooks = { code: (code, uri) => { try { clipboard.writeText(code); } catch (_) {} if (/^https:\/\/([a-z0-9-]+\.)*(microsoft|microsoftonline|live)\.com\//i.test(uri)) shell.openExternal(uri); } };
+  ipcMain.handle("mail-search", async (e, cfg) => { cancelled = false; return mail.searchMail(cfg || {}, progress(e), () => cancelled, hooks); });
   ipcMain.handle("contacts-search", async (e, cfg) => mail.searchContacts(cfg || {}, progress(e)));
   ipcMain.on("mail-cancel", () => { cancelled = true; });
 }

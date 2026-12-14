@@ -57,6 +57,7 @@
     <div class="row">
       <label>Account
         <select id="mProvider">
+          <option value="microsoft">Microsoft 365 / Outlook (sign in with Microsoft)</option>
           <option value="gmail">Gmail / Google Workspace</option>
           <option value="yahoo">Yahoo Mail</option>
           <option value="icloud">iCloud Mail</option>
@@ -65,7 +66,8 @@
           <option value="other">Other (IMAP)</option>
         </select></label>
       <label>Email address<input type="email" id="mUser" placeholder="you@gmail.com" autocomplete="username"></label>
-      <label>App password<input type="password" id="mPass" placeholder="16-character app password" autocomplete="current-password"></label>
+      <label id="mPassLbl">App password<input type="password" id="mPass" placeholder="16-character app password" autocomplete="current-password"></label>
+      <label id="mClientLbl" hidden>App (client) ID<input type="text" id="mClient" placeholder="00000000-0000-0000-0000-000000000000" spellcheck="false"></label>
     </div>
     <div class="row" id="mHostRow" hidden>
       <label>IMAP server<input type="text" id="mHost" placeholder="imap.example.com"></label>
@@ -73,6 +75,16 @@
       <label>Address book (CardDAV) address, optional<input type="text" id="mDav" placeholder="https://contacts.example.com"></label>
     </div>
     <p class="note" id="mHelp"></p>
+    <details id="mMsSetup" hidden><summary>Microsoft 365 setup (once per organisation, by its admin)</summary>
+      <ol class="small">
+        <li>Go to <b>entra.microsoft.com</b> and sign in as the organisation's admin (e.g. admin@coopmed.com).</li>
+        <li>Open <b>App registrations</b> (type it in the search box) › <b>New registration</b>. Name: <i>Names Miner Plus</i>. Supported account types: <i>this organizational directory only</i>. Leave Redirect URI empty. Press <b>Register</b>.</li>
+        <li>Copy the <b>Application (client) ID</b> and paste it above.</li>
+        <li><b>Authentication</b> › Advanced settings › <b>Allow public client flows</b>: <b>Yes</b> › Save.</li>
+        <li><b>API permissions</b> › Add a permission › Microsoft Graph › <b>Delegated</b> › tick <b>Mail.Read</b> and <b>Contacts.Read</b> (User.Read is already there) › Add. Then press <b>Grant admin consent</b> for the organisation.</li>
+      </ol>
+      <p class="small">Each search then opens Microsoft's sign-in page with a one-time code (already copied, just paste). Two-step verification works, no password is stored, and the sign-in lasts until you close the app. Personal Outlook.com/Hotmail accounts: choose "Accounts in any organizational directory and personal Microsoft accounts" in step 2.</p>
+    </details>
     <label>Keywords (comma separated; blank = every message in the date range)
       <input type="text" id="mKeywords" placeholder="e.g. TriSecure, Coopmed, health insurance"></label>
     <div class="fields" role="group" aria-label="Look for keywords in">
@@ -952,6 +964,7 @@ $("copyNums").onclick = async () => {
 const PLUS = !!(window.nm && window.nm.edition === "plus");
 let mPeople = [], mMessages = [], mCards = [], mRunning = false;
 const HELP = {
+  microsoft: "Microsoft 365 (company mail such as admin@coopmed.com) and Outlook.com: no password here. Each search opens Microsoft's sign-in page with a one-time code. Needs a one-time app registration by the organisation's admin; see the setup steps.",
   gmail: "Gmail: turn on 2-Step Verification, then make an app password at myaccount.google.com/apppasswords. Gmail contacts can't be read with an app password; export them from contacts.google.com as vCard and drop the file in step 1.",
   yahoo: "Yahoo: Account Info › Account security › Generate app password. Searches mail and the Yahoo address book.",
   icloud: "iCloud: appleid.apple.com › Sign-In and Security › App-Specific Passwords. Searches mail and iCloud contacts.",
@@ -962,8 +975,10 @@ const HELP = {
 function mUpdateProvider() {
   const p = $("mProvider").value;
   $("mHostRow").hidden = p !== "other";
+  const ms = p === "microsoft";
+  $("mPassLbl").hidden = ms; $("mClientLbl").hidden = !ms; $("mMsSetup").hidden = !ms;
   $("mHelp").textContent = HELP[p] || "";
-  $("mUser").placeholder = { gmail: "you@gmail.com", yahoo: "you@yahoo.com", icloud: "you@icloud.com", aol: "you@aol.com", zoho: "you@zoho.com", other: "you@example.com" }[p];
+  $("mUser").placeholder = { microsoft: "admin@coopmed.com", gmail: "you@gmail.com", yahoo: "you@yahoo.com", icloud: "you@icloud.com", aol: "you@aol.com", zoho: "you@zoho.com", other: "you@example.com" }[p];
 }
 const mFmtDate = (t) => t ? new Date(t).toISOString().slice(0, 10) : "";
 function mShown() { const q = $("mFilter").value.trim().toLowerCase(); return mPeople.filter(p => !q || (p.name + " " + p.email + " " + p.keywords.join(" ")).toLowerCase().includes(q)); }
@@ -978,15 +993,18 @@ function mRender() {
 async function mSearch() {
   if (mRunning) return;
   const cfg = {
-    provider: $("mProvider").value, user: $("mUser").value.trim(), pass: $("mPass").value,
+    provider: $("mProvider").value, user: $("mUser").value.trim(), pass: $("mPass").value, clientId: $("mClient").value.trim(),
     host: $("mProvider").value === "other" ? $("mHost").value.trim() : "", port: $("mPort").value, davUrl: $("mDav").value.trim(),
     keywords: $("mKeywords").value.split(",").map(k => k.trim()).filter(Boolean),
     fields: [["fSubject", "subject"], ["fBody", "body"], ["fFrom", "from"], ["fTo", "to"], ["fCc", "cc"]].filter(([id]) => $(id).checked).map(([, f]) => f),
     folders: { inbox: $("bInbox").checked, sent: $("bSent").checked, drafts: $("bDrafts").checked, archive: $("bArchive").checked, other: $("bOther").checked },
     since: $("mSince").value || null, max: $("mMax").value, skipAutomated: $("mSkipAuto").checked, skipMe: true
   };
-  if (!cfg.user || !cfg.pass) { $("mStatus").innerHTML = '<span class="err">Enter the email address and its app password.</span>'; return; }
-  ["mProvider", "mUser", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => store.set("m_" + id, $(id).value));
+  if (cfg.provider === "microsoft") {
+    if (!cfg.user) { $("mStatus").innerHTML = '<span class="err">Enter the Microsoft 365 email address, e.g. admin@coopmed.com.</span>'; return; }
+    if (!/^[0-9a-f-]{36}$/i.test(cfg.clientId)) { $("mStatus").innerHTML = '<span class="err">Enter the App (client) ID from the Microsoft app registration. The setup steps are just above.</span>'; $("mMsSetup").open = true; return; }
+  } else if (!cfg.user || !cfg.pass) { $("mStatus").innerHTML = '<span class="err">Enter the email address and its app password.</span>'; return; }
+  ["mProvider", "mUser", "mClient", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => store.set("m_" + id, $(id).value));
   mRunning = true; $("mGo").disabled = true; $("mStop").disabled = false;
   window.nm.onMailProgress(t => { $("mStatus").textContent = t; });
   const notes = [];
@@ -1021,14 +1039,14 @@ async function mSearch() {
   } finally {
     mRunning = false; $("mGo").disabled = false; $("mStop").disabled = true; $("mPass").value = "";
   }
-  $("mStatus").textContent = notes.join(" ") + " The password was cleared.";
+  $("mStatus").textContent = notes.join(" ") + (cfg.provider === "microsoft" ? " Microsoft sign-in stays active until you close the app." : " The password was cleared.");
   mRender();
 }
 if (PLUS) {
   $("plusPanel").hidden = false;
   document.title = "Names Miner Plus";
   document.querySelector("header h1").textContent = "Names Miner Plus";
-  ["mProvider", "mUser", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => { const v = store.get("m_" + id, null); if (v !== null) $(id).value = v; });
+  ["mProvider", "mUser", "mClient", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => { const v = store.get("m_" + id, null); if (v !== null) $(id).value = v; });
   mUpdateProvider();
   $("mProvider").onchange = mUpdateProvider;
   $("mGo").onclick = mSearch;

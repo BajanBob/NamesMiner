@@ -33,6 +33,7 @@ import java.util.Locale
 class MailSearchActivity : Activity() {
     private class Provider(val label: String, val host: String, val help: String)
     private val providers = listOf(
+        Provider("Microsoft 365 / Outlook (sign in with Microsoft)", "microsoft", "Microsoft 365 company mail (e.g. admin@coopmed.com) and Outlook.com: no password here. Each search opens Microsoft's sign-in page with a one-time code. Needs a one-time app registration by the organisation's admin: tap Microsoft 365 setup."),
         Provider("Gmail / Google Workspace", "imap.gmail.com", "Gmail: turn on 2-Step Verification, then make an app password at myaccount.google.com/apppasswords. Use it below, not your normal password."),
         Provider("Yahoo Mail", "imap.mail.yahoo.com", "Yahoo: Account Info › Account security › Generate app password."),
         Provider("iCloud Mail", "imap.mail.me.com", "iCloud: appleid.apple.com › Sign-In and Security › App-Specific Passwords."),
@@ -50,6 +51,9 @@ class MailSearchActivity : Activity() {
     private lateinit var host: EditText
     private lateinit var user: EditText
     private lateinit var pass: EditText
+    private lateinit var clientId: EditText
+    private lateinit var msSetup: Button
+    private lateinit var acctContacts: CheckBox
     private lateinit var help: TextView
     private lateinit var keywords: EditText
     private lateinit var fSubject: CheckBox; private lateinit var fBody: CheckBox; private lateinit var fFrom: CheckBox
@@ -113,6 +117,11 @@ class MailSearchActivity : Activity() {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 help.text = providers[pos].help
                 host.visibility = if (providers[pos].host.isEmpty()) View.VISIBLE else View.GONE
+                val ms = providers[pos].host == "microsoft"
+                pass.visibility = if (ms) View.GONE else View.VISIBLE
+                clientId.visibility = if (ms) View.VISIBLE else View.GONE
+                msSetup.visibility = if (ms) View.VISIBLE else View.GONE
+                acctContacts.visibility = if (ms) View.VISIBLE else View.GONE
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
@@ -125,6 +134,10 @@ class MailSearchActivity : Activity() {
         f.addView(user)
         pass = field("App password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         f.addView(pass)
+        clientId = field("App (client) ID from the Microsoft app registration").apply { visibility = View.GONE }
+        f.addView(clientId)
+        msSetup = button("Microsoft 365 setup (once, by the admin)") { showMsSetup() }.apply { visibility = View.GONE }
+        f.addView(msSetup)
         keywords = field("Keywords, comma separated (blank = all mail in the date range)")
         f.addView(keywords)
         f.addView(small("Look for the keywords in:"))
@@ -133,6 +146,8 @@ class MailSearchActivity : Activity() {
         f.addView(small("Folders:"))
         bInbox = check("Inbox"); bSent = check("Sent / Outbox"); bDrafts = check("Drafts", false); bArchive = check("Archive", false); bOther = check("All others", false)
         f.addView(wrapRow(bInbox, bSent, bDrafts, bArchive, bOther))
+        acctContacts = check("Search the Microsoft 365 / Outlook contacts").apply { visibility = View.GONE }
+        f.addView(acctContacts)
         phoneContacts = check("Also search contacts on this phone (includes synced Gmail, Yahoo and other accounts)")
         f.addView(phoneContacts)
         days = field("Only the last … days (blank = all)", InputType.TYPE_CLASS_NUMBER)
@@ -198,9 +213,17 @@ class MailSearchActivity : Activity() {
         val server = p.host.ifEmpty { host.text.toString().trim() }
         val acct = user.text.toString().trim()
         val pw = pass.text.toString()
-        if (!wantMail && !wantPhone) { toast("Tick at least one folder, or the phone contacts."); return }
-        if (wantMail && (acct.isEmpty() || pw.isEmpty())) { toast("Enter the email address and its app password."); return }
-        if (wantMail && server.isEmpty()) { toast("Enter the IMAP server name."); return }
+        val ms = p.host == "microsoft"
+        val cid = clientId.text.toString().trim()
+        val wantAcct = ms && acctContacts.isChecked
+        if (!wantMail && !wantPhone && !wantAcct) { toast("Tick at least one folder, or the contacts."); return }
+        if (ms && (wantMail || wantAcct)) {
+            if (acct.isEmpty()) { toast("Enter the Microsoft 365 email address, e.g. admin@coopmed.com."); return }
+            if (!Regex("^[0-9a-fA-F-]{36}$").matches(cid)) { toast("Enter the App (client) ID. Tap Microsoft 365 setup for the steps."); return }
+        } else {
+            if (wantMail && (acct.isEmpty() || pw.isEmpty())) { toast("Enter the email address and its app password."); return }
+            if (wantMail && server.isEmpty()) { toast("Enter the IMAP server name."); return }
+        }
         if (kws.isNotEmpty() && fields.isEmpty()) { toast("Tick at least one place to look: subject, body, from, to or cc."); return }
         if (wantPhone && checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 7); return
@@ -217,7 +240,12 @@ class MailSearchActivity : Activity() {
             val found = linkedMapOf<String, Person>()
             val notes = mutableListOf<String>()
             fun say(t: String) = runOnUiThread { status.text = t }
-            if (wantMail) {
+            if (ms && (wantMail || wantAcct)) {
+                try { notes.add(searchMicrosoft(acct, cid, kws, fields, folderWant, since, max, skip, wantMail, wantAcct, found, ::say)) }
+                catch (e: MicrosoftMail.MsException) { notes.add(e.message ?: "Microsoft sign-in failed.") }
+                catch (e: java.net.UnknownHostException) { notes.add("Couldn't reach Microsoft. Check the internet connection.") }
+                catch (e: Exception) { notes.add("Microsoft search stopped: ${e.message ?: e.javaClass.simpleName}") }
+            } else if (wantMail) {
                 try { notes.add(searchMail(server, acct, pw, kws, fields, folderWant, since, max, skip, found, ::say)) }
                 catch (e: ImapClient.ImapException) { notes.add(if (e.authFailed) signInHelp(p) else "Mail search stopped: ${e.message}") }
                 catch (e: java.net.UnknownHostException) { notes.add("Couldn't reach $server. Check the internet connection.") }
@@ -235,10 +263,101 @@ class MailSearchActivity : Activity() {
                 people = list
                 results.visibility = View.VISIBLE
                 applyFilter()
-                status.text = notes.joinToString(" ") + (if (cancelled) " Stopped early." else "") + " The password was cleared."
+                status.text = notes.joinToString(" ") + (if (cancelled) " Stopped early." else "") +
+                    if (ms) " Microsoft sign-in stays active until the app is closed." else " The password was cleared."
                 if (list.isEmpty()) setFormOpen(true)
             }
         }.start()
+    }
+
+    private fun showMsSetup() {
+        android.app.AlertDialog.Builder(this).setTitle("Microsoft 365 setup (once per organisation)").setMessage(
+            "Done once by the organisation's Microsoft 365 admin (e.g. admin@coopmed.com), on a computer is easiest:\n\n" +
+            "1. Go to entra.microsoft.com and sign in as the admin.\n" +
+            "2. App registrations › New registration. Name: Names Miner Plus. Supported account types: this organizational directory only. Leave Redirect URI empty. Register.\n" +
+            "3. Copy the Application (client) ID into this app.\n" +
+            "4. Authentication › Allow public client flows: Yes › Save.\n" +
+            "5. API permissions › Add a permission › Microsoft Graph › Delegated › Mail.Read and Contacts.Read › Add, then Grant admin consent.\n\n" +
+            "Each search then shows a one-time code and opens Microsoft's sign-in page. Two-step verification works and no password is stored.\n\n" +
+            "Personal Outlook.com/Hotmail: in step 2 choose any organizational directory and personal Microsoft accounts.")
+            .setPositiveButton("OK", null).show()
+    }
+
+    private fun showCode(code: MicrosoftMail.Code) = runOnUiThread {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Microsoft code", code.userCode))
+        android.app.AlertDialog.Builder(this).setTitle("Sign in with Microsoft")
+            .setMessage("Code: ${code.userCode}\n\nIt's copied. Tap Open sign-in page, paste the code, and sign in as ${user.text}. Then come back here; the search starts by itself.")
+            .setCancelable(false)
+            .setPositiveButton("Open sign-in page") { _, _ ->
+                try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(code.uri))) } catch (e: Exception) { toast("Open ${code.uri} in a browser.") }
+            }
+            .setNegativeButton("Cancel") { _, _ -> cancelled = true }
+            .show()
+    }
+
+    private fun searchMicrosoft(acct: String, cid: String, kws: List<String>, fields: List<String>, want: Map<String, Boolean>, since: Long?, max: Int,
+                                skip: Boolean, wantMail: Boolean, wantAcct: Boolean, found: MutableMap<String, Person>, say: (String) -> Unit): String {
+        say("Starting Microsoft sign-in…")
+        val token = MicrosoftMail.token(acct, cid, ::showCode, say) { cancelled }
+        val mine = MicrosoftMail.me(token) + acct.lowercase()
+        val notes = mutableListOf<String>()
+        if (wantMail) {
+            val folders = MicrosoftMail.folders(token, want)
+            if (folders.isEmpty()) notes.add("None of the chosen folders exist in this mailbox.")
+            val seen = HashMap<String, MutableSet<String>>()
+            var messages = 0; var truncated = false
+            for ((fid, fname) in folders) {
+                if (cancelled) break
+                say("Searching $fname…")
+                val runs: List<String?> = if (kws.isEmpty()) listOf(null) else kws
+                for (kw in runs) {
+                    if (cancelled) break
+                    val (msgs, cut) = MicrosoftMail.search(token, fid, kw, fields, since, max) { cancelled }
+                    if (cut) truncated = true
+                    say("$fname: ${msgs.size} matching${if (kw != null) " “$kw”" else ""}…")
+                    for (m in msgs) {
+                        val kwsSeen = seen[m.id]
+                        if (kwsSeen != null) {   // same message again (another keyword or folder): only add the keyword
+                            if (kw != null && kwsSeen.add(kw)) for ((a, _) in m.from + m.to + m.cc) found[a]?.keywords?.add(kw)
+                            continue
+                        }
+                        seen[m.id] = if (kw != null) mutableSetOf(kw) else mutableSetOf()
+                        messages++
+                        for ((role, list) in listOf("from" to m.from, "to" to m.to, "cc" to m.cc)) for ((addr, name) in list) {
+                            if (!Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(addr) || addr in mine) continue
+                            if (skip && (auto.containsMatchIn(addr) || autoDomain.containsMatchIn(addr))) continue
+                            val p = found.getOrPut(addr) { Person(addr, "") }
+                            if (name.isNotBlank() && !name.equals(addr, true) && (p.name.isBlank() || p.name.contains('@'))) p.name = name
+                            p.count++
+                            when (role) { "from" -> p.from++; "to" -> p.to++; else -> p.cc++ }
+                            p.last = maxOf(p.last, m.date)
+                            if (kw != null) p.keywords.add(kw)
+                            p.sources.add(fname)
+                        }
+                    }
+                }
+            }
+            notes.add("$messages matching message${if (messages == 1) "" else "s"} in ${folders.joinToString(", ") { it.second }}; ${found.size} people." +
+                if (truncated) " Some folders had more matches than the limit; the newest were kept." else "")
+        }
+        if (wantAcct && !cancelled) {
+            val lower = kws.map { it.lowercase() }
+            var matched = 0
+            for (c in MicrosoftMail.contacts(token, say)) {
+                val t = c.text.lowercase()
+                val hit = kws.filter { t.contains(it.lowercase()) }
+                if ((lower.isNotEmpty() && hit.isEmpty()) || c.emails.isEmpty()) continue
+                matched++
+                for (e in c.emails) {
+                    val p = found.getOrPut(e) { Person(e, c.name) }
+                    if (p.name.isBlank()) p.name = c.name
+                    p.keywords.addAll(hit); p.sources.add("Microsoft contacts")
+                }
+            }
+            notes.add("$matched Microsoft contact${if (matched == 1) "" else "s"} matched.")
+        }
+        return notes.joinToString(" ")
     }
 
     private fun signInHelp(p: Provider) = when {
@@ -435,19 +554,22 @@ class MailSearchActivity : Activity() {
     private fun prefs() = getSharedPreferences("plus", MODE_PRIVATE)
     private fun loadSettings() {
         val p = prefs()
-        provider.setSelection(p.getInt("provider", 0).coerceIn(0, providers.size - 1))
+        val key = p.getString("providerKey", null)
+        val idx = if (key != null) providers.indexOfFirst { it.host == key } else p.getInt("provider", 0) + 1   // 1.6 saved an index without Microsoft
+        provider.setSelection(idx.coerceIn(0, providers.size - 1))
+        clientId.setText(p.getString("clientId", ""))
         host.setText(p.getString("host", "")); user.setText(p.getString("user", "")); keywords.setText(p.getString("keywords", ""))
         days.setText(p.getString("days", "")); maxPer.setText(p.getString("max", "3000"))
         listOf("fSubject" to fSubject, "fBody" to fBody, "fFrom" to fFrom, "fTo" to fTo, "fCc" to fCc, "bInbox" to bInbox, "bSent" to bSent,
-            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "skip" to skipAuto)
+            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "acct" to acctContacts, "skip" to skipAuto)
             .forEach { (k, cb) -> if (p.contains(k)) cb.isChecked = p.getBoolean(k, cb.isChecked) }
     }
     private fun saveSettings() {
         val e = prefs().edit()
-            .putInt("provider", provider.selectedItemPosition).putString("host", host.text.toString()).putString("user", user.text.toString())
+            .putString("providerKey", providers[provider.selectedItemPosition].host).putString("clientId", clientId.text.toString()).putString("host", host.text.toString()).putString("user", user.text.toString())
             .putString("keywords", keywords.text.toString()).putString("days", days.text.toString()).putString("max", maxPer.text.toString())
         listOf("fSubject" to fSubject, "fBody" to fBody, "fFrom" to fFrom, "fTo" to fTo, "fCc" to fCc, "bInbox" to bInbox, "bSent" to bSent,
-            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "skip" to skipAuto)
+            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "acct" to acctContacts, "skip" to skipAuto)
             .forEach { (k, cb) -> e.putBoolean(k, cb.isChecked) }
         e.apply()
     }

@@ -9,6 +9,7 @@ const PRESETS = {
   icloud: { imap: "imap.mail.me.com",    dav: "https://contacts.icloud.com" },
   aol:    { imap: "imap.aol.com",        dav: "https://carddav.aol.com" },
   zoho:   { imap: "imap.zoho.com",       dav: null },
+  microsoft: { imap: null, dav: null },   // Microsoft 365 / Outlook.com: Microsoft sign-in + Graph, below
   other:  { imap: "",                    dav: null }
 };
 const FIELDS = ["subject", "body", "from", "to", "cc"];
@@ -43,7 +44,181 @@ function chooseFolders(boxes, want) {
   return out;
 }
 
-async function searchMail(cfg, progress, isCancelled) {
+
+// ---------- Microsoft 365 / Outlook.com (Microsoft sign-in, Microsoft Graph) ----------
+// Microsoft turned off password and app-password sign-in for mail apps, so this uses the "device code" sign-in:
+// the person signs in on Microsoft's own page (two-step verification works) and the app gets a time-limited token.
+// Tokens stay in memory only, until the app is closed.
+const MS_SCOPE = "offline_access User.Read Mail.Read Contacts.Read";
+const CONSUMER = /@(outlook|hotmail|live|msn|passport)\.[a-z.]+$/i;
+const msTokens = new Map();   // user|clientId -> { access, refresh, expires, tenant }
+
+function msTenant(cfg) {
+  if (cfg.tenant) return cfg.tenant.trim();
+  return CONSUMER.test(cfg.user) ? "consumers" : (String(cfg.user).split("@")[1] || "organizations").toLowerCase();
+}
+function msFriendly(code, desc) {
+  const d = String(desc || "");
+  if (/AADSTS7000218|AADSTS700025|public client/i.test(d)) return "In the app registration, turn on Authentication › Allow public client flows, then Save, and try again.";
+  if (/AADSTS700016|not found in the directory/i.test(d)) return "That App (client) ID wasn't found for this organisation. Check it was copied from the app registration in this organisation's Microsoft Entra admin centre.";
+  if (/AADSTS50194|not configured as a multi-tenant/i.test(d)) return "The app registration only allows its own organisation. Sign in with an account from that organisation, or change Supported account types.";
+  if (/AADSTS65001|AADSTS90094|consent/i.test(d)) return "The organisation hasn't approved the app yet. In the app registration, open API permissions and press Grant admin consent.";
+  if (code === "authorization_declined") return "The Microsoft sign-in was cancelled.";
+  if (code === "expired_token") return "The sign-in code expired before it was used. Press Search again.";
+  return "Microsoft sign-in failed: " + (d.split(/\r?\n/)[0] || code || "unknown error");
+}
+async function msForm(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body).toString() });
+  return { status: r.status, json: await r.json().catch(() => ({})) };
+}
+async function msToken(cfg, progress, hooks, isCancelled) {
+  const clientId = String(cfg.clientId || "").trim();
+  if (!/^[0-9a-f-]{36}$/i.test(clientId)) throw new Error("Enter the App (client) ID from your Microsoft app registration (see “Microsoft 365 setup”).");
+  const key = (cfg.user || "").toLowerCase() + "|" + clientId;
+  const tenant = msTenant(cfg);
+  const base = `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/oauth2/v2.0`;
+  const t = msTokens.get(key);
+  if (t && t.expires > Date.now() + 120000) return t.access;
+  if (t && t.refresh) {
+    const r = await msForm(base + "/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: t.refresh, scope: MS_SCOPE });
+    if (r.status === 200 && r.json.access_token) {
+      msTokens.set(key, { access: r.json.access_token, refresh: r.json.refresh_token || t.refresh, expires: Date.now() + (r.json.expires_in || 3600) * 1000 });
+      return r.json.access_token;
+    }
+  }
+  const dc = await msForm(base + "/devicecode", { client_id: clientId, scope: MS_SCOPE });
+  if (dc.status !== 200 || !dc.json.device_code) throw new Error(msFriendly(dc.json.error, dc.json.error_description));
+  const { device_code, user_code, verification_uri } = dc.json;
+  let wait = (dc.json.interval || 5) * 1000;
+  const until = Date.now() + (dc.json.expires_in || 900) * 1000;
+  hooks.code && hooks.code(user_code, verification_uri);
+  progress(`Sign in with Microsoft: a browser page opened at ${verification_uri}. Enter the code ${user_code} there (it's copied, just paste) and sign in as ${cfg.user}. Waiting…`);
+  while (Date.now() < until) {
+    if (isCancelled()) throw new Error("The Microsoft sign-in was cancelled.");
+    await new Promise(r => setTimeout(r, wait));
+    const r = await msForm(base + "/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", client_id: clientId, device_code });
+    if (r.status === 200 && r.json.access_token) {
+      msTokens.set(key, { access: r.json.access_token, refresh: r.json.refresh_token, expires: Date.now() + (r.json.expires_in || 3600) * 1000 });
+      progress("Signed in with Microsoft.");
+      return r.json.access_token;
+    }
+    const e = r.json.error;
+    if (e === "authorization_pending") continue;
+    if (e === "slow_down") { wait += 5000; continue; }
+    throw new Error(msFriendly(e, r.json.error_description));
+  }
+  throw new Error(msFriendly("expired_token"));
+}
+async function graph(token, url) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url.startsWith("http") ? url : "https://graph.microsoft.com/v1.0" + url, { headers: { Authorization: "Bearer " + token, Prefer: 'outlook.body-content-type="text"' } });
+    if (r.status === 429 || r.status === 503 || r.status === 504) {
+      if (attempt > 5) throw new Error("Microsoft is busy (too many requests). Try again in a few minutes.");
+      await new Promise(res => setTimeout(res, (parseInt(r.headers.get("retry-after"), 10) || 5) * 1000)); continue;
+    }
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) throw new Error("Microsoft refused access to the mailbox. Check Mail.Read and Contacts.Read are granted (API permissions › Grant admin consent).");
+    if (r.status === 403) throw new Error("Microsoft says this account may not read that data (" + (j.error && j.error.message || "403") + ").");
+    if (r.status >= 400) throw new Error((j.error && j.error.message) || ("Microsoft answered " + r.status));
+    return j;
+  }
+}
+const kql = (k) => { const v = String(k).replace(/["\\]/g, " ").trim(); return /\s/.test(v) ? `\\"${v}\\"` : v; };
+const MS_FIELD = { subject: "subject", body: "body", from: "from", to: "to", cc: "cc" };
+
+async function searchMicrosoft(cfg, progress, isCancelled, hooks) {
+  const token = await msToken(cfg, progress, hooks, isCancelled);
+  const me = await graph(token, "/me?$select=mail,userPrincipalName");
+  const mine = new Set([cfg.user, me.mail, me.userPrincipalName].filter(Boolean).map(x => String(x).toLowerCase()));
+  const keywords = [...new Set((cfg.keywords || []).map(k => String(k).trim()).filter(Boolean))];
+  const fields = (cfg.fields || FIELDS).filter(f => MS_FIELD[f]);
+  if (keywords.length && !fields.length) throw new Error("Tick at least one place to look: subject, body, from, to or cc.");
+  const max = Math.max(1, Math.min(50000, parseInt(cfg.max, 10) || 5000));
+  const since = cfg.since ? new Date(cfg.since) : null;
+  const want = cfg.folders || { inbox: true, sent: true };
+
+  const folders = [];
+  const wk = [["inbox", "inbox", "Inbox"], ["sent", "sentitems", "Sent Items"], ["sent", "outbox", "Outbox"], ["drafts", "drafts", "Drafts"], ["archive", "archive", "Archive"]];
+  for (const [w, id, label] of wk) if (want[w]) {
+    try { const f = await graph(token, `/me/mailFolders/${id}?$select=id,displayName`); folders.push({ id: f.id, name: f.displayName || label }); } catch (e) { /* folder not present */ }
+  }
+  if (want.other) {
+    const skip = /^(deleted items|junk e-?mail|conversation history|sync issues|outbox|sent items|drafts|inbox|archive)$/i;
+    const walk = async (url, prefix) => {
+      for (let next = url; next; ) {
+        const page = await graph(token, next);
+        for (const f of page.value || []) {
+          const name = prefix ? prefix + "/" + f.displayName : f.displayName;
+          if (!folders.some(x => x.id === f.id) && !(prefix === "" && skip.test(f.displayName))) folders.push({ id: f.id, name });
+          if (f.childFolderCount) await walk(`/me/mailFolders/${f.id}/childFolders?$top=100&$select=id,displayName,childFolderCount`, name);
+        }
+        next = page["@odata.nextLink"];
+      }
+    };
+    await walk("/me/mailFolders?$top=100&$select=id,displayName,childFolderCount", "");
+  }
+  if (!folders.length) throw new Error("None of the chosen folders exist in this mailbox.");
+
+  const SEL = "$select=subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,internetMessageId";
+  const messages = new Map();
+  let truncated = false;
+  for (const f of folders) {
+    if (isCancelled()) break;
+    progress(`Searching ${f.name}…`);
+    const runs = keywords.length ? keywords.map(k => {
+      let q = fields.map(fl => `${MS_FIELD[fl]}:${kql(k)}`).join(" OR ");
+      if (since && !isNaN(since)) q = `(${q}) AND received>=${since.toISOString().slice(0, 10)}`;
+      return { kw: k, url: `/me/mailFolders/${f.id}/messages?$search="${encodeURIComponent(q)}"&$top=250&${SEL}` };
+    }) : [{ kw: null, url: `/me/mailFolders/${f.id}/messages?$top=250&$orderby=receivedDateTime desc&${SEL}` + (since && !isNaN(since) ? `&$filter=receivedDateTime ge ${since.toISOString()}` : "") }];
+    for (const run of runs) {
+      let n = 0;
+      for (let next = run.url; next && !isCancelled(); ) {
+        const page = await graph(token, next);
+        for (const m of page.value || []) {
+          const key = m.internetMessageId || m.id;
+          let rec = messages.get(key);
+          if (!rec) {
+            rec = { date: Date.parse(m.receivedDateTime || m.sentDateTime) || 0, folders: new Set(), subject: m.subject || "", keywords: new Set(),
+              from: m.from ? [m.from.emailAddress] : [], to: (m.toRecipients || []).map(x => x.emailAddress), cc: (m.ccRecipients || []).map(x => x.emailAddress) };
+            messages.set(key, rec);
+          }
+          rec.folders.add(f.name); if (run.kw) rec.keywords.add(run.kw);
+          n++;
+        }
+        progress(`${f.name}: ${n} matching${run.kw ? " “" + run.kw + "”" : ""}…`);
+        next = page["@odata.nextLink"];
+        if (n >= max) { if (next) truncated = true; break; }
+      }
+    }
+  }
+  return { messages, folders: folders.map(f => f.name), truncated, mine };
+}
+
+async function searchMicrosoftContacts(cfg, progress) {
+  const token = await msToken(cfg, progress, {}, () => false);
+  const cards = [];
+  const esc = (v) => String(v || "").replace(/\\/g, "\\\\").replace(/([,;])/g, "\\$1").replace(/\r?\n/g, "\\n");
+  for (let next = "/me/contacts?$top=500&$select=displayName,givenName,surname,emailAddresses,mobilePhone,businessPhones,homePhones,companyName,personalNotes"; next; ) {
+    const page = await graph(token, next);
+    for (const c of page.value || []) {
+      const lines = ["BEGIN:VCARD", "VERSION:3.0", "FN:" + esc(c.displayName || [c.givenName, c.surname].filter(Boolean).join(" ")), `N:${esc(c.surname)};${esc(c.givenName)};;;`];
+      if (c.companyName) lines.push("ORG:" + esc(c.companyName));
+      for (const e of c.emailAddresses || []) if (e.address) lines.push("EMAIL;TYPE=INTERNET:" + e.address);
+      if (c.mobilePhone) lines.push("TEL;TYPE=CELL:" + c.mobilePhone);
+      for (const p of c.businessPhones || []) lines.push("TEL;TYPE=WORK:" + p);
+      for (const p of c.homePhones || []) lines.push("TEL;TYPE=HOME:" + p);
+      if (c.personalNotes) lines.push("NOTE:" + esc(c.personalNotes));
+      lines.push("END:VCARD");
+      cards.push(lines.join("\r\n"));
+    }
+    progress(`Reading Microsoft contacts (${cards.length})…`);
+    next = page["@odata.nextLink"];
+  }
+  return cards;
+}
+
+async function searchMail(cfg, progress, isCancelled, hooks = {}) {
+  if (cfg.provider === "microsoft") return searchMailMicrosoft(cfg, progress, isCancelled, hooks);
   const preset = PRESETS[cfg.provider] || PRESETS.other;
   const host = (cfg.host || preset.imap || "").trim();
   if (!host) throw new Error("Enter the mail server (IMAP) name, e.g. imap.example.com.");
@@ -136,6 +311,34 @@ async function searchMail(cfg, progress, isCancelled) {
     try { await client.logout(); } catch (e) { try { client.close(); } catch (_) {} }
   }
 }
+async function searchMailMicrosoft(cfg, progress, isCancelled, hooks) {
+  try {
+    const r = await searchMicrosoft(cfg, progress, isCancelled, hooks);
+    const people = new Map();
+    const msgs = [];
+    for (const m of r.messages.values()) {
+      for (const role of ["from", "to", "cc"]) for (const a of m[role]) {
+        const addr = String(a.address || "").trim().toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr)) continue;
+        if (cfg.skipMe !== false && r.mine.has(addr)) continue;
+        if (cfg.skipAutomated !== false && (AUTO.test(addr) || AUTO_DOMAIN.test(addr))) continue;
+        let p = people.get(addr);
+        if (!p) people.set(addr, p = { email: addr, name: "", count: 0, from: 0, to: 0, cc: 0, last: 0, folders: new Set(), keywords: new Set() });
+        if (a.name && a.name.toLowerCase() !== addr && (!p.name || p.name.includes("@"))) p.name = a.name.trim();
+        p.count++; p[role]++; p.last = Math.max(p.last, m.date);
+        m.folders.forEach(f => p.folders.add(f)); m.keywords.forEach(k => p.keywords.add(k));
+      }
+      msgs.push({ date: m.date, folders: [...m.folders], subject: m.subject, keywords: [...m.keywords],
+        from: m.from.map(fmt).join(", "), to: m.to.map(fmt).join(", "), cc: m.cc.map(fmt).join(", ") });
+    }
+    msgs.sort((a, b) => b.date - a.date);
+    const list = [...people.values()].sort((a, b) => b.count - a.count || a.email.localeCompare(b.email))
+      .map(p => ({ ...p, folders: [...p.folders], keywords: [...p.keywords] }));
+    return { ok: true, people: list, messages: msgs, folders: r.folders, truncated: r.truncated, cancelled: isCancelled() };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+}
 function fmt(a) { return a.name ? `${a.name} <${a.address}>` : String(a.address || ""); }
 
 // ---------- CardDAV address book ----------
@@ -151,6 +354,10 @@ async function dav(url, method, auth, body, depth) {
 }
 
 async function searchContacts(cfg, progress) {
+  if (cfg.provider === "microsoft") {
+    try { return { ok: true, cards: await searchMicrosoftContacts(cfg, progress) }; }
+    catch (e) { return { ok: false, error: String(e.message || e) }; }
+  }
   if (cfg.provider === "gmail") return { ok: false, error: "Google only lets other apps read Gmail contacts through Google's own sign-in, not an app password. Export them at contacts.google.com › Export › vCard and drop the file in step 1 (Names Miner Plus on Android reads them directly from the phone)." };
   const preset = PRESETS[cfg.provider] || PRESETS.other;
   const base = (cfg.davUrl || preset.dav || "").trim().replace(/\/+$/, "");
@@ -190,4 +397,4 @@ async function searchContacts(cfg, progress) {
   }
 }
 
-module.exports = { searchMail, searchContacts, chooseFolders, PRESETS };
+module.exports = { searchMail, searchContacts, chooseFolders, PRESETS, msTenant };

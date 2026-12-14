@@ -121,3 +121,27 @@ Names Miner sends KYN Passport codes made by the KYN registry tool (`server/tool
   - Computer: `NamesMinerPlus-Windows-Setup.exe`, `-Portable.exe`, `.zip`, or `NamesMinerPlus-Linux.*`.
 
 **EmailContacts for Android** (`EmailContacts-Android-APK.zip`) is the same search as a small phone app with no SMS permissions. You can share the results as CSV or copy the selected addresses to paste into Bcc. It doesn't read mailbox (.mbox) files or WhatsApp chat exports; for those, use `EmailContacts-Tool.zip` on the computer.
+
+## Microsoft 365 / Outlook sign-in (v1.7)
+
+Company mail on Microsoft 365 (for example **admin@coopmed.com**) and Outlook.com/Hotmail can't be read with a password or app password any more, because Microsoft switched that off for all mail apps. Names Miner Plus, EmailContacts (phone) and the EmailContacts computer tool therefore offer a **Microsoft 365 / Outlook** option that signs in on Microsoft's own page:
+
+1. Choose **Microsoft 365 / Outlook**, enter the email address and the **App (client) ID** (from the setup below), and press Search.
+2. Names Miner shows a short code, copies it, and opens microsoft.com/devicelogin. Paste the code and sign in, with two-step verification as usual.
+3. The search runs over Inbox, Sent Items and Outbox (plus Drafts, Archive or all folders if ticked) and the mailbox's contacts. Keywords are matched in subject, body, from, to and cc.
+
+No password is stored. The sign-in lasts until the app is closed.
+
+**One-time setup by the organisation's Microsoft 365 admin (about 5 minutes):**
+1. Go to **entra.microsoft.com** and sign in as the admin.
+2. **App registrations** › **New registration**.
+   - Name: *Names Miner Plus*.
+   - Supported account types: *Accounts in this organizational directory only*. For personal Outlook.com/Hotmail use, choose *any organizational directory and personal Microsoft accounts*.
+   - Leave Redirect URI empty, then press **Register**.
+3. Copy the **Application (client) ID** and paste it into Names Miner.
+4. **Authentication** › Advanced settings › **Allow public client flows** = **Yes** › Save.
+5. **API permissions** › Add a permission › Microsoft Graph › **Delegated** › **Mail.Read** and **Contacts.Read** › Add. Then press **Grant admin consent**.
+
+The same ID works on every computer and phone in that organisation.
+
+Computer tool, command line: `EmailContacts.exe --microsoft admin@coopmed.com --client-id <ID> --keyword TriSecure`. When started by double-click, choose option 5.
