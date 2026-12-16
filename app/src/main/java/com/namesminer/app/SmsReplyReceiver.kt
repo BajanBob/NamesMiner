@@ -25,6 +25,9 @@ class SmsReplyReceiver : BroadcastReceiver() {
             val body = parts.joinToString("") { it.messageBody ?: "" }.trim()
             val cleaned = body.uppercase().replace(Regex("[^A-Z ]"), "").trim()
             if (cleaned in stopWords) {
+                val who = Store.recipients.firstOrNull { PhoneNumberUtils.compare(it.number, from) }
+                if (who != null || ContactLog.get(context, from) != null)
+                    ContactLog.record(context, from, who?.name ?: "", ContactLog.OPTED_OUT, "SMS", body)
                 Store.recipients.filter { PhoneNumberUtils.compare(it.number, from) }.forEach {
                     Store.optOuts.add(it.id)
                     it.status = Status.OPTED_OUT
@@ -37,7 +40,13 @@ class SmsReplyReceiver : BroadcastReceiver() {
             }
             val r = Store.recipients.firstOrNull {
                 it.status in waiting && PhoneNumberUtils.compare(it.number, from)
-            } ?: return@forEach
+            }
+            if (r == null) {
+                // A reply from someone contacted earlier (not in the current list): still goes in their history.
+                if (ContactLog.get(context, from) != null) ContactLog.record(context, from, "", ContactLog.REPLIED, "SMS", body)
+                return@forEach
+            }
+            ContactLog.record(context, r.number, r.name, ContactLog.CONFIRMED, "SMS", body)
             r.status = Status.CONFIRMED
             r.note = "Replied: " + body.take(80)
             r.updatedAt = System.currentTimeMillis()

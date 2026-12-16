@@ -42,11 +42,22 @@ class MailSearchActivity : Activity() {
         Provider("Other (IMAP)", "", "Any provider with IMAP: enter its server name below (SSL, port 993).")
     )
 
-    class Person(val email: String, var name: String) {
+    class Person(var email: String, var name: String) {
+        var phone = ""; var texts = 0; var wa = 0
         var count = 0; var from = 0; var to = 0; var cc = 0; var last = 0L
         val keywords = linkedSetOf<String>(); val sources = linkedSetOf<String>(); var selected = true
     }
 
+    private lateinit var srcEmail: CheckBox
+    private lateinit var srcSms: CheckBox
+    private lateinit var srcWa: CheckBox
+    private lateinit var waFiles: TextView
+    private lateinit var emailSection: LinearLayout
+    private val waUris = mutableListOf<android.net.Uri>()
+    private val canReadSms by lazy {
+        try { packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions?.contains(Manifest.permission.READ_SMS) == true }
+        catch (e: Exception) { false }
+    }
     private lateinit var provider: Spinner
     private lateinit var host: EditText
     private lateinit var user: EditText
@@ -74,6 +85,7 @@ class MailSearchActivity : Activity() {
     private val adapter = PeopleAdapter()
 
     private var standalone = false
+    private val MAX_KEYWORDS = 6
     @Volatile private var cancelled = false
     @Volatile private var running = false
     private var people = listOf<Person>()
@@ -97,7 +109,7 @@ class MailSearchActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         standalone = callingActivity == null
-        title = if (standalone) getString(R.string.app_name) else "Search mail · Names Miner Plus"
+        title = if (standalone) getString(R.string.app_name) else "Search messages · Names Miner Plus"
         setContentView(buildUi())
         loadSettings()
     }
@@ -111,7 +123,23 @@ class MailSearchActivity : Activity() {
         root.addView(formToggle)
 
         val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        f.addView(small("Find everyone who emailed you, got email from you, or was copied, on messages containing your keywords. The password is used for this search only and is never saved."))
+        f.addView(small("Find everyone who emailed, texted or WhatsApped with you about your keywords, then message them. Passwords are used for one search only and never saved."))
+        f.addView(small("Search in:"))
+        srcEmail = check("Emails")
+        srcSms = check("Text messages on this phone").apply { if (!canReadSms) { isChecked = false; visibility = View.GONE } }
+        srcWa = check("WhatsApp chats", false)
+        f.addView(wrapRow(srcEmail, srcSms, srcWa))
+        waFiles = small("")
+        val waRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            addView(small("WhatsApp doesn't let other apps read its chats. In WhatsApp open a chat › ⋮ › More › Export chat › Without media, save it, then choose the files here (.txt or .zip; several at once is fine)."))
+            addView(button("Choose WhatsApp chat exports") { pickWhatsApp() })
+            addView(waFiles)
+        }
+        f.addView(waRow)
+        srcWa.setOnCheckedChangeListener { _, on -> waRow.visibility = if (on) View.VISIBLE else View.GONE }
+        emailSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        srcEmail.setOnCheckedChangeListener { _, on -> emailSection.visibility = if (on) View.VISIBLE else View.GONE }
         provider = Spinner(this).apply { adapter = ArrayAdapter(this@MailSearchActivity, android.R.layout.simple_spinner_dropdown_item, providers.map { it.label }) }
         provider.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
@@ -125,29 +153,31 @@ class MailSearchActivity : Activity() {
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
-        f.addView(provider)
+        emailSection.addView(provider)
         help = small("")
-        f.addView(help)
+        emailSection.addView(help)
         host = field("IMAP server, e.g. imap.example.com").apply { visibility = View.GONE }
-        f.addView(host)
+        emailSection.addView(host)
         user = field("Email address", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        f.addView(user)
+        emailSection.addView(user)
         pass = field("App password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        f.addView(pass)
+        emailSection.addView(pass)
         clientId = field("App (client) ID from the Microsoft app registration").apply { visibility = View.GONE }
-        f.addView(clientId)
+        emailSection.addView(clientId)
         msSetup = button("Microsoft 365 setup (once, by the admin)") { showMsSetup() }.apply { visibility = View.GONE }
-        f.addView(msSetup)
-        keywords = field("Keywords, comma separated (blank = all mail in the date range)")
+        emailSection.addView(msSetup)
+        f.addView(emailSection)
+        keywords = field("Up to $MAX_KEYWORDS search terms, comma separated (blank = everything)")
         f.addView(keywords)
         f.addView(small("Look for the keywords in:"))
         fSubject = check("Subject"); fBody = check("Body"); fFrom = check("From"); fTo = check("To"); fCc = check("Cc")
         f.addView(wrapRow(fSubject, fBody, fFrom, fTo, fCc))
-        f.addView(small("Folders:"))
+        f.addView(small("For texts and WhatsApp, Body means the message text, and From/To/Cc mean the person's name or number."))
         bInbox = check("Inbox"); bSent = check("Sent / Outbox"); bDrafts = check("Drafts", false); bArchive = check("Archive", false); bOther = check("All others", false)
-        f.addView(wrapRow(bInbox, bSent, bDrafts, bArchive, bOther))
+        emailSection.addView(small("Email folders:"))
+        emailSection.addView(wrapRow(bInbox, bSent, bDrafts, bArchive, bOther))
         acctContacts = check("Search the Microsoft 365 / Outlook contacts").apply { visibility = View.GONE }
-        f.addView(acctContacts)
+        emailSection.addView(acctContacts)
         phoneContacts = check("Also search contacts on this phone (includes synced Gmail, Yahoo and other accounts)")
         f.addView(phoneContacts)
         days = field("Only the last … days (blank = all)", InputType.TYPE_CLASS_NUMBER)
@@ -178,9 +208,11 @@ class MailSearchActivity : Activity() {
         ))
         results.addView(if (standalone) hrow(
             button("Share selected (CSV)") { shareCsv(true) },
-            button("Copy selected emails") { copyEmails() }
+            button("Copy emails") { copyEmails() },
+            button("Copy numbers") { copyNumbers() }
         ) else hrow(
             button("Use as email list") { useSelected() },
+            button("Use as text list") { usePhones() },
             button("Share CSV") { shareCsv(false) }
         ))
         val list = ListView(this)
@@ -205,18 +237,22 @@ class MailSearchActivity : Activity() {
     // ---------- search ----------
     private fun startSearch() {
         if (running) return
-        val kws = keywords.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val kws = keywords.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        if (kws.size > MAX_KEYWORDS) { toast("Up to $MAX_KEYWORDS search terms at a time; you have ${kws.size}. Remove some and search again."); return }
         val fields = listOf(fSubject to "SUBJECT", fBody to "BODY", fFrom to "FROM", fTo to "TO", fCc to "CC").filter { it.first.isChecked }.map { it.second }
-        val wantMail = listOf(bInbox, bSent, bDrafts, bArchive, bOther).any { it.isChecked }
+        val wantMail = srcEmail.isChecked && listOf(bInbox, bSent, bDrafts, bArchive, bOther).any { it.isChecked }
         val wantPhone = phoneContacts.isChecked
+        val wantSms = srcSms.isChecked && canReadSms
+        val wantWa = srcWa.isChecked
         val p = providers[provider.selectedItemPosition]
         val server = p.host.ifEmpty { host.text.toString().trim() }
         val acct = user.text.toString().trim()
         val pw = pass.text.toString()
         val ms = p.host == "microsoft"
         val cid = clientId.text.toString().trim()
-        val wantAcct = ms && acctContacts.isChecked
-        if (!wantMail && !wantPhone && !wantAcct) { toast("Tick at least one folder, or the contacts."); return }
+        val wantAcct = srcEmail.isChecked && ms && acctContacts.isChecked
+        if (!wantMail && !wantPhone && !wantAcct && !wantSms && !wantWa) { toast("Tick at least one place to search: emails, text messages, WhatsApp or contacts."); return }
+        if (wantWa && waUris.isEmpty()) { toast("Choose the WhatsApp chat exports first, or untick WhatsApp."); pickWhatsApp(); return }
         if (ms && (wantMail || wantAcct)) {
             if (acct.isEmpty()) { toast("Enter the Microsoft 365 email address, e.g. admin@coopmed.com."); return }
             if (!Regex("^[0-9a-fA-F-]{36}$").matches(cid)) { toast("Enter the App (client) ID. Tap Microsoft 365 setup for the steps."); return }
@@ -225,9 +261,10 @@ class MailSearchActivity : Activity() {
             if (wantMail && server.isEmpty()) { toast("Enter the IMAP server name."); return }
         }
         if (kws.isNotEmpty() && fields.isEmpty()) { toast("Tick at least one place to look: subject, body, from, to or cc."); return }
-        if (wantPhone && checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 7); return
-        }
+        val need = mutableListOf<String>()
+        if ((wantPhone || wantSms || wantWa) && checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.READ_CONTACTS)
+        if (wantSms && checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.READ_SMS)
+        if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 7); return }
         val since = days.text.toString().toIntOrNull()?.takeIf { it > 0 }?.let { System.currentTimeMillis() - it * 86_400_000L }
         val max = (maxPer.text.toString().toIntOrNull() ?: 3000).coerceIn(1, 50000)
         val skip = skipAuto.isChecked
@@ -251,11 +288,20 @@ class MailSearchActivity : Activity() {
                 catch (e: java.net.UnknownHostException) { notes.add("Couldn't reach $server. Check the internet connection.") }
                 catch (e: Exception) { notes.add("Mail search stopped: ${e.message ?: e.javaClass.simpleName}") }
             }
+            val textFields = Pair(fBody.isChecked, fFrom.isChecked || fTo.isChecked || fCc.isChecked)
+            if (wantSms && !cancelled) {
+                say("Searching text messages…")
+                try { notes.add(searchSms(kws, textFields, since, found)) } catch (e: Exception) { notes.add("Text messages: ${e.message ?: e.javaClass.simpleName}") }
+            }
+            if (wantWa && !cancelled) {
+                say("Searching WhatsApp chats…")
+                try { notes.add(searchWhatsApp(kws, textFields, found)) } catch (e: Exception) { notes.add("WhatsApp: ${e.message ?: e.javaClass.simpleName}") }
+            }
             if (wantPhone && !cancelled) {
                 say("Searching contacts on this phone…")
                 try { notes.add(searchPhone(kws, found)) } catch (e: Exception) { notes.add("Phone contacts: ${e.message}") }
             }
-            val list = found.values.sortedWith(compareByDescending<Person> { it.count }.thenBy { it.email })
+            val list = found.values.sortedWith(compareByDescending<Person> { it.count + it.texts + it.wa }.thenBy { it.name.ifBlank { it.email } })
             runOnUiThread {
                 running = false
                 goBtn.isEnabled = true; stopBtn.isEnabled = false
@@ -264,7 +310,7 @@ class MailSearchActivity : Activity() {
                 results.visibility = View.VISIBLE
                 applyFilter()
                 status.text = notes.joinToString(" ") + (if (cancelled) " Stopped early." else "") +
-                    if (ms) " Microsoft sign-in stays active until the app is closed." else " The password was cleared."
+                    when { !wantMail && !wantAcct -> ""; ms -> " Microsoft sign-in stays active until the app is closed."; else -> " The password was cleared." }
                 if (list.isEmpty()) setFormOpen(true)
             }
         }.start()
@@ -439,7 +485,7 @@ class MailSearchActivity : Activity() {
     }
 
     private fun searchPhone(kws: List<String>, found: MutableMap<String, Person>): String {
-        class C { var name = ""; val text = StringBuilder(); val emails = linkedSetOf<String>(); val accounts = linkedSetOf<String>() }
+        class C { var name = ""; val text = StringBuilder(); val emails = linkedSetOf<String>(); val phones = linkedSetOf<String>(); val accounts = linkedSetOf<String>() }
         val byId = HashMap<Long, C>()
         val mimes = arrayOf(
             ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
@@ -456,6 +502,7 @@ class MailSearchActivity : Activity() {
                     c.name = cur.getString(3) ?: c.name
                     c.text.append(' ').append(data)
                     if (cur.getString(1) == ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE && data.contains('@')) c.emails.add(data.trim().lowercase())
+                    if (cur.getString(1) == ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE && data.count { it.isDigit() } >= 6) c.phones.add(data.trim())
                     val at = if (withAccount) (cur.getString(4) ?: "").lowercase() else ""
                     c.accounts.add(when {
                         "google" in at -> "Google contacts"; "yahoo" in at -> "Yahoo contacts"
@@ -472,39 +519,226 @@ class MailSearchActivity : Activity() {
             val t = (c.name + " " + c.text).lowercase()
             val hit = lower.filter { t.contains(it) }
             if (lower.isNotEmpty() && hit.isEmpty()) continue
-            if (c.emails.isEmpty()) continue
+            if (c.emails.isEmpty() && c.phones.isEmpty()) continue
             matched++
-            for (e in c.emails) {
-                val p = found.getOrPut(e) { Person(e, c.name) }
+            val targets = c.emails.map { found.getOrPut(it) { Person(it, c.name) } }.ifEmpty {
+                listOf(found.getOrPut(Store.numberKey(c.phones.first())) { Person("", c.name) })
+            }
+            for (p in targets) {
                 if (p.name.isBlank()) p.name = c.name
+                if (p.phone.isBlank()) c.phones.firstOrNull()?.let { p.phone = it }
                 p.keywords.addAll(kws.filter { it.lowercase() in hit })
                 p.sources.addAll(c.accounts)
             }
         }
-        return "$matched phone contact${if (matched == 1) "" else "s"} with email match."
+        return "$matched phone contact${if (matched == 1) "" else "s"} matched."
+    }
+
+    private fun startSearchAllowingNoContacts() {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) { startSearch(); return }
+        // Contacts refused: carry on without name lookups.
+        skipContactLookup = true
+        startSearch()
+    }
+    private var skipContactLookup = false
+
+    // ---------- text messages (SMS on this phone) ----------
+    private val nameCache = HashMap<String, String>()
+    private fun nameFor(number: String): String {
+        if (skipContactLookup || checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return ""
+        return nameCache.getOrPut(number) {
+            try {
+                contentResolver.query(android.net.Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(number)),
+                    arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) ?: "" else "" } ?: ""
+            } catch (e: Exception) { "" }
+        }
+    }
+
+    private fun addMessageHit(found: MutableMap<String, Person>, name: String, number: String, kwHits: Collection<String>, date: Long, role: String, source: String, isWa: Boolean) {
+        val key = if (number.isNotBlank()) Store.numberKey(number) else "wa:" + name.lowercase()
+        // Someone already found by email who has this number: count it on that person.
+        val p = found[key] ?: found.values.firstOrNull { it.phone.isNotBlank() && number.isNotBlank() && Store.numberKey(it.phone) == key }
+            ?: Person("", name).also { found[key] = it }
+        if (p.name.isBlank() || p.name == p.phone) p.name = name.ifBlank { number }
+        if (p.phone.isBlank() && number.isNotBlank()) p.phone = number
+        if (isWa) p.wa++ else p.texts++
+        if (role == "from") p.from++ else p.to++
+        p.last = maxOf(p.last, date)
+        p.keywords.addAll(kwHits); p.sources.add(source)
+    }
+
+    private fun matchMessage(kws: List<String>, fields: Pair<Boolean, Boolean>, body: String, who: String): List<String>? {
+        if (kws.isEmpty()) return emptyList()
+        val b = body.lowercase(); val w = who.lowercase()
+        val hits = kws.filter { k -> val l = k.lowercase(); (fields.first && b.contains(l)) || (fields.second && w.contains(l)) }
+        return hits.ifEmpty { null }
+    }
+
+    private fun searchSms(kws: List<String>, fields: Pair<Boolean, Boolean>, since: Long?, found: MutableMap<String, Person>): String {
+        var matched = 0; var checked = 0
+        val sel = if (since != null) "${android.provider.Telephony.Sms.DATE} >= ?" else null
+        val args = if (since != null) arrayOf(since.toString()) else null
+        contentResolver.query(android.provider.Telephony.Sms.CONTENT_URI,
+            arrayOf(android.provider.Telephony.Sms.ADDRESS, android.provider.Telephony.Sms.BODY, android.provider.Telephony.Sms.DATE, android.provider.Telephony.Sms.TYPE),
+            sel, args, android.provider.Telephony.Sms.DATE + " DESC")?.use { cur ->
+            while (cur.moveToNext() && !cancelled) {
+                checked++
+                val address = cur.getString(0) ?: continue
+                if (address.count { it.isDigit() } < 6) continue        // short codes and alphanumeric senders (banks, alerts)
+                val body = cur.getString(1) ?: ""
+                val name = nameFor(address)
+                val hits = matchMessage(kws, fields, body, "$name $address") ?: continue
+                val type = cur.getInt(3)
+                addMessageHit(found, name, address, hits, cur.getLong(2),
+                    if (type == android.provider.Telephony.Sms.MESSAGE_TYPE_INBOX) "from" else "to", "Text messages", false)
+                matched++
+            }
+        }
+        return "$matched of $checked text message${if (checked == 1) "" else "s"} matched."
+    }
+
+    // ---------- WhatsApp chat exports ----------
+    private fun pickWhatsApp() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        try { startActivityForResult(i, 9) } catch (e: Exception) { toast("No file picker available.") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 9 || resultCode != RESULT_OK || data == null) return
+        val got = mutableListOf<android.net.Uri>()
+        data.clipData?.let { c -> for (i in 0 until c.itemCount) got.add(c.getItemAt(i).uri) }
+        data.data?.let { if (it !in got) got.add(it) }
+        waUris.clear(); waUris.addAll(got)
+        waFiles.text = if (got.isEmpty()) "" else "${got.size} chat file${if (got.size == 1) "" else "s"}: " + got.joinToString(", ") { displayName(it) }
+    }
+
+    private fun displayName(uri: android.net.Uri): String = try {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (e: Exception) { null } ?: (uri.lastPathSegment ?: "chat")
+
+    /** The text of a WhatsApp export: a .txt, or the .txt files inside a .zip. */
+    private fun chatTexts(uri: android.net.Uri): List<String> {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return emptyList()
+        if (bytes.size > 3 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+            val out = mutableListOf<String>()
+            java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    if (!e.isDirectory && e.name.lowercase().endsWith(".txt")) out.add(String(z.readBytes(), Charsets.UTF_8))
+                }
+            }
+            return out
+        }
+        return listOf(String(bytes, Charsets.UTF_8))
+    }
+
+    private val waLine = Regex("""^\[?(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}),?\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s?(?:[AaPp]\.?\s?[Mm]\.?)?)\]?\s*(?:[-–]\s*)?([^:]{1,80}?):\s(.*)$""")
+    private val phoneLike = Regex("""^\+?[\d\s().-]{7,}$""")
+
+    private fun contactNumbersByName(): Map<String, String> {
+        val map = HashMap<String, String>()
+        if (skipContactLookup || checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return map
+        contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.TYPE),
+            null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val n = (c.getString(0) ?: continue).trim().lowercase()
+                val num = c.getString(1) ?: continue
+                if (n !in map || c.getInt(2) == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE) map[n] = num
+            }
+        }
+        return map
+    }
+
+    private fun searchWhatsApp(kws: List<String>, fields: Pair<Boolean, Boolean>, found: MutableMap<String, Person>): String {
+        val byName = contactNumbersByName()
+        class Hit(val sender: String, val partner: String?, val body: String, val file: Int)
+        val messages = mutableListOf<Hit>()
+        val filesPerSender = HashMap<String, MutableSet<Int>>()
+        var chats = 0
+        for ((fi, uri) in waUris.withIndex()) {
+            if (cancelled) break
+            val fname = displayName(uri)
+            val partner = Regex("""WhatsApp Chat (?:with|-|–)\s*(.+?)(?:\.txt|\.zip)?$""", RegexOption.IGNORE_CASE).find(fname)?.groupValues?.get(1)?.trim()
+            for (text in chatTexts(uri)) {
+                chats++
+                var cur: Triple<String, StringBuilder, Int>? = null
+                fun flush() { cur?.let { messages.add(Hit(it.first, partner, it.second.toString(), it.third)) }; cur = null }
+                for (raw in text.lines()) {
+                    val line = raw.replace("‎", "").replace("‏", "").replace(' ', ' ').replace(' ', ' ')
+                    val m = waLine.find(line)
+                    if (m != null) {
+                        flush()
+                        val sender = m.groupValues[3].trim()
+                        cur = Triple(sender, StringBuilder(m.groupValues[4]), fi)
+                        filesPerSender.getOrPut(sender) { mutableSetOf() }.add(fi)
+                    } else cur?.second?.append('\n')?.append(line)
+                }
+                flush()
+            }
+        }
+        // The phone's owner appears in every chat exported from it.
+        val owner = if (waUris.size >= 2) filesPerSender.filter { it.value.size == waUris.size }.keys else emptySet()
+        var matched = 0
+        fun numberOf(who: String) = if (phoneLike.matches(who)) who else byName[who.lowercase()] ?: ""
+        for (h in messages) {
+            if (h.body.contains("<Media omitted>") && kws.isEmpty()) continue
+            val num = numberOf(h.sender)
+            val hits = matchMessage(kws, fields, h.body, "${h.sender} $num") ?: continue
+            matched++
+            if (h.sender !in owner) addMessageHit(found, if (phoneLike.matches(h.sender)) "" else h.sender, num, hits, 0, "from", "WhatsApp", true)
+            val p = h.partner
+            if (p != null && !p.equals(h.sender, true) && p !in owner)
+                addMessageHit(found, if (phoneLike.matches(p)) "" else p, numberOf(p), hits, 0, "to", "WhatsApp", true)
+        }
+        val noNumber = found.values.count { it.wa > 0 && it.phone.isBlank() }
+        return "$matched of ${messages.size} WhatsApp message${if (messages.size == 1) "" else "s"} in $chats chat${if (chats == 1) "" else "s"} matched." +
+            (if (noNumber > 0) " $noNumber WhatsApp name${if (noNumber == 1) "" else "s"} not in your contacts, so no number." else "")
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 7) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startSearch()
-            else { phoneContacts.isChecked = false; toast("Without contacts permission, only the mail account is searched.") }
+            val denied = permissions.filterIndexed { i, _ -> grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED }
+            if (Manifest.permission.READ_SMS in denied) { srcSms.isChecked = false; toast("Without permission to read texts, text messages are left out.") }
+            if (Manifest.permission.READ_CONTACTS in denied) { phoneContacts.isChecked = false; toast("Without contacts permission, names for numbers can't be looked up.") }
+            if (denied.isEmpty() || srcEmail.isChecked || srcWa.isChecked) startSearchAllowingNoContacts()
         }
     }
 
     // ---------- results ----------
     private fun useSelected() {
-        val sel = people.filter { it.selected }
-        if (sel.isEmpty()) { toast("Tick at least one person."); return }
+        val sel = people.filter { it.selected && it.email.isNotBlank() }
+        if (sel.isEmpty()) { toast("None of the ticked people has an email address."); return }
         setResult(RESULT_OK, Intent()
             .putExtra("emails", sel.map { it.email }.toTypedArray())
             .putExtra("names", sel.map { it.name }.toTypedArray()))
         finish()
     }
 
+    private fun usePhones() {
+        val sel = people.filter { it.selected && it.phone.isNotBlank() }
+        if (sel.isEmpty()) { toast("None of the ticked people has a phone number."); return }
+        setResult(RESULT_OK, Intent()
+            .putExtra("phones", sel.map { it.phone }.toTypedArray())
+            .putExtra("phoneNames", sel.map { it.name }.toTypedArray()))
+        finish()
+    }
+
+    private fun copyNumbers() {
+        val sel = people.filter { it.selected && it.phone.isNotBlank() }
+        if (sel.isEmpty()) { toast("None of the ticked people has a phone number."); return }
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Numbers", sel.joinToString("\n") { it.phone }))
+        toast("${sel.size} numbers copied.")
+    }
+
     private fun copyEmails() {
-        val sel = people.filter { it.selected }
-        if (sel.isEmpty()) { toast("Tick at least one person."); return }
+        val sel = people.filter { it.selected && it.email.isNotBlank() }
+        if (sel.isEmpty()) { toast("None of the ticked people has an email address."); return }
         val cm = getSystemService(android.content.ClipboardManager::class.java)
         cm.setPrimaryClip(android.content.ClipData.newPlainText("Emails", sel.joinToString(", ") { it.email }))
         toast("${sel.size} email addresses copied. Paste them into the Bcc of an email.")
@@ -515,8 +749,8 @@ class MailSearchActivity : Activity() {
         if (list.isEmpty()) { toast("Nothing to share yet."); return }
         val df = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val csv = buildString {
-            append("Email,Name,Emails,As sender,As recipient,As cc,Keywords,Found in,Last email\n")
-            for (p in list) append(listOf(p.email, p.name, p.count.toString(), p.from.toString(), p.to.toString(), p.cc.toString(),
+            append("Email,Phone,Name,Emails,Texts,WhatsApp messages,As sender,As recipient,As cc,Keywords,Found in,Last message\n")
+            for (p in list) append(listOf(p.email, p.phone, p.name, p.count.toString(), p.texts.toString(), p.wa.toString(), p.from.toString(), p.to.toString(), p.cc.toString(),
                 p.keywords.joinToString("; "), p.sources.joinToString("; "), if (p.last > 0) df.format(Date(p.last)) else "")
                 .joinToString(",") { "\"" + it.replace("\"", "\"\"") + "\"" }).append('\n')
         }
@@ -542,9 +776,14 @@ class MailSearchActivity : Activity() {
             val p = shown[position]
             (row.getChildAt(0) as CheckBox).isChecked = p.selected
             val texts = row.getChildAt(1) as LinearLayout
-            (texts.getChildAt(0) as TextView).text = p.name.ifBlank { p.email }
-            val roles = if (p.count > 0) "${p.count} email${if (p.count == 1) "" else "s"} (from ${p.from}, to ${p.to}, cc ${p.cc})" else "contact"
-            (texts.getChildAt(1) as TextView).text = listOf(p.email, roles, p.keywords.joinToString(", "), p.sources.joinToString(", "))
+            (texts.getChildAt(0) as TextView).text = p.name.ifBlank { p.email.ifBlank { p.phone } }
+            val roles = listOfNotNull(
+                if (p.count > 0) "${p.count} email${if (p.count == 1) "" else "s"}" else null,
+                if (p.texts > 0) "${p.texts} text${if (p.texts == 1) "" else "s"}" else null,
+                if (p.wa > 0) "${p.wa} WhatsApp" else null
+            ).joinToString(", ").ifBlank { "contact" } + if (p.count + p.texts + p.wa > 0) " (from ${p.from}, to ${p.to}${if (p.cc > 0) ", cc ${p.cc}" else ""})" else ""
+            val phoneText = if (p.phone.isNotBlank()) p.phone else if (p.wa > 0 && p.email.isBlank()) "no number (not in contacts)" else ""
+            (texts.getChildAt(1) as TextView).text = listOf(p.email, phoneText, roles, p.keywords.joinToString(", "), p.sources.joinToString(", "))
                 .filter { it.isNotBlank() }.joinToString(" · ")
             return row
         }
@@ -561,7 +800,8 @@ class MailSearchActivity : Activity() {
         host.setText(p.getString("host", "")); user.setText(p.getString("user", "")); keywords.setText(p.getString("keywords", ""))
         days.setText(p.getString("days", "")); maxPer.setText(p.getString("max", "3000"))
         listOf("fSubject" to fSubject, "fBody" to fBody, "fFrom" to fFrom, "fTo" to fTo, "fCc" to fCc, "bInbox" to bInbox, "bSent" to bSent,
-            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "acct" to acctContacts, "skip" to skipAuto)
+            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "acct" to acctContacts, "skip" to skipAuto,
+            "srcEmail" to srcEmail, "srcSms" to srcSms, "srcWa" to srcWa)
             .forEach { (k, cb) -> if (p.contains(k)) cb.isChecked = p.getBoolean(k, cb.isChecked) }
     }
     private fun saveSettings() {
@@ -569,7 +809,8 @@ class MailSearchActivity : Activity() {
             .putString("providerKey", providers[provider.selectedItemPosition].host).putString("clientId", clientId.text.toString()).putString("host", host.text.toString()).putString("user", user.text.toString())
             .putString("keywords", keywords.text.toString()).putString("days", days.text.toString()).putString("max", maxPer.text.toString())
         listOf("fSubject" to fSubject, "fBody" to fBody, "fFrom" to fFrom, "fTo" to fTo, "fCc" to fCc, "bInbox" to bInbox, "bSent" to bSent,
-            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "acct" to acctContacts, "skip" to skipAuto)
+            "bDrafts" to bDrafts, "bArchive" to bArchive, "bOther" to bOther, "phone" to phoneContacts, "acct" to acctContacts, "skip" to skipAuto,
+            "srcEmail" to srcEmail, "srcSms" to srcSms, "srcWa" to srcWa)
             .forEach { (k, cb) -> e.putBoolean(k, cb.isChecked) }
         e.apply()
     }

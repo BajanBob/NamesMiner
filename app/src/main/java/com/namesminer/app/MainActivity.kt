@@ -88,6 +88,8 @@ class MainActivity : Activity() {
     private lateinit var attachList: TextView
     private lateinit var emailPerBlast: EditText
     private lateinit var blockSize: EditText
+    private lateinit var modeSteady: RadioButton
+    private lateinit var perHour: EditText
     private lateinit var delayMin: EditText
     private lateinit var quietOn: CheckBox
     private lateinit var quietStart: EditText
@@ -183,7 +185,7 @@ class MainActivity : Activity() {
         filters.addView(button("Scan contacts") { scan() })
         harvestBtn = button("Load harvested email list (.csv / .txt)") { pickHarvested() }
         filters.addView(harvestBtn)
-        if (BuildConfig.PLUS) filters.addView(button("Search Gmail, Yahoo or other mail by keyword (Plus)") { openMailSearch() })
+        if (BuildConfig.PLUS) filters.addView(button("Search emails, texts and WhatsApp by keyword (Plus)") { openMailSearch() })
         filters.addView(button("Load invitation list (KYN Passport codes)") { pickInvites() })
         filters.addView(button("Share KYN codes sent (for the registry)") { shareKynSent() })
         v.addView(filters)
@@ -236,7 +238,13 @@ class MainActivity : Activity() {
         smsBox.addView(askReply)
         modeBlocks = RadioButton(this).apply { text = "In blocks"; id = View.generateViewId() }
         modeBroadcast = RadioButton(this).apply { text = "One-time broadcast to everyone selected"; id = View.generateViewId() }
-        smsBox.addView(RadioGroup(this).apply { addView(modeBlocks); addView(modeBroadcast) })
+        modeSteady = RadioButton(this).apply { text = "Automatic: up to the number per hour below, until all are sent"; id = View.generateViewId() }
+        smsBox.addView(RadioGroup(this).apply { addView(modeSteady); addView(modeBlocks); addView(modeBroadcast) })
+        perHour = numberField()
+        smsBox.addView(labeled("Texts per hour in Automatic mode (1–${SendService.MAX_PER_HOUR})", perHour))
+        smsBox.addView(small("Automatic mode spaces the texts evenly (100 per hour = one every 36 seconds) and keeps going, hour after hour, " +
+            "until everyone selected is sent. Duplicate numbers and anyone who already got this exact message are skipped. " +
+            "Android asks before an app sends more than about 30 texts in 30 minutes: tick Remember my choice / Always allow, then Allow."))
         v.addView(smsBox)
 
         // Email template
@@ -284,6 +292,7 @@ class MainActivity : Activity() {
         v.addView(hrow(startBtn, stopBtn))
         v.addView(hrow(
             button("Report") { showReport() },
+            button("History") { startActivity(Intent(this, HistoryActivity::class.java)) },
             button("Reset statuses") { confirmReset() }
         ))
         progress = TextView(this).apply { setPadding(0, dp(8), 0, 0) }
@@ -399,6 +408,7 @@ class MainActivity : Activity() {
                 if (r.prefix.isNotBlank()) append(" · code ").append(r.prefix)
                 if (r.code.isNotBlank()) append(" · passport ").append(r.code)
                 if (r.note.isNotBlank()) append('\n').append(r.note)
+                ContactLog.summary(this@MainActivity, r.number).let { if (it.isNotBlank()) append('\n').append(it) }
             }
             h.status.text = r.status.label
             h.status.setTextColor(colorFor(r.status))
@@ -528,6 +538,29 @@ class MainActivity : Activity() {
     private fun openMailSearch() {
         try { startActivityForResult(Intent().setClassName(this, "com.namesminer.app.MailSearchActivity"), REQ_MAIL) }
         catch (e: Exception) { toast("Mail search is only in Names Miner Plus.") }
+    }
+
+    /** People found by Plus message search (texts, WhatsApp, contacts): load them as the text-message list. */
+    private fun applyPhones(found: List<Pair<String, String>>) {
+        val list = mutableListOf<Recipient>()
+        val seen = HashSet<String>()
+        for ((name, number) in found) {
+            if (number.count { it.isDigit() } < 6) continue
+            if (!seen.add(Store.numberKey(number))) continue      // same number written two ways
+            val id = ContactScanner.normalize(number, null)
+            list.add(Recipient(id = id, name = name.ifBlank { number }, firstName = name.split(' ').firstOrNull { it.any { c -> c.isLetter() } } ?: "",
+                number = number, label = "Found by search", selected = true, prefix = PhonePrefix.localPrefix(number, null)))
+        }
+        if (list.isEmpty()) { toast("No phone numbers to load."); return }
+        if (chEmail.isChecked) { chSms.isChecked = true }
+        Store.replaceWithScan(list)
+        Store.recipients.forEach { if (it.status != Status.OPTED_OUT) it.selected = true }
+        Store.save(this)
+        Store.prefs(this).edit().putString("listChannel", "sms").apply()
+        setFiltersOpen(false)
+        updateChannelUi()
+        refresh()
+        toast("${list.size} numbers loaded and selected. Write the message on the Message & send tab.")
     }
 
     private fun applyHarvested(found: List<Pair<String, String>>) {
@@ -700,18 +733,30 @@ class MainActivity : Activity() {
             return
         }
         val broadcast = modeBroadcast.isChecked
+        val steady = if (modeSteady.isChecked) (perHour.text.toString().toIntOrNull() ?: SendService.MAX_PER_HOUR).coerceIn(1, SendService.MAX_PER_HOUR) else 0
         val block = (blockSize.text.toString().toIntOrNull() ?: 5).coerceIn(1, 100)
         val delay = (delayMin.text.toString().toIntOrNull() ?: 20).coerceIn(1, 240)
         val (qs, qe) = quietHours()
         val full = composed(text)
-        val dupes = targets.count { Store.fingerprint(it.id, full) in Store.sentLog }
+        val seenNums = HashSet<String>()
+        val sameNumber = targets.count { !seenNums.add(Store.numberKey(it.number)) }
+        val dupes = targets.count { Store.fingerprint(it.id, full) in Store.sentLog || Store.fingerprint(Store.numberKey(it.number), full) in Store.sentLog }
         val held = targets.count { Store.nextAllowedAt(it.id, now) > now }
-        val ready = (targets.size - dupes - held).coerceAtLeast(0)
+        val ready = (targets.size - dupes - held - sameNumber).coerceAtLeast(0)
         val sample = targets.first().personal(full)
         val blocks = (ready + block - 1) / block
-        val secs = if (broadcast) ready * 1.5 else (blocks - 1).coerceAtLeast(0) * delay * 60.0 + ready * 1.5
+        val secs = when {
+            steady > 0 -> (ready - 1).coerceAtLeast(0) * 3600.0 / steady
+            broadcast -> ready * 1.5
+            else -> (blocks - 1).coerceAtLeast(0) * delay * 60.0 + ready * 1.5
+        }
         val how = buildString {
-            append(if (broadcast) "One-time broadcast to $ready" else "$ready in $blocks blocks of up to $block, $delay min apart")
+            append(when {
+                steady > 0 -> "$ready automatically, up to $steady per hour (one every ${3600 / steady} seconds) until all are sent"
+                broadcast -> "One-time broadcast to $ready"
+                else -> "$ready in $blocks blocks of up to $block, $delay min apart"
+            })
+            if (sameNumber > 0) append(". $sameNumber duplicate number${if (sameNumber == 1) "" else "s"} will be sent only once")
             if (qs >= 0) append(", only between %02d:00 and %02d:00".format(qs, qe))
             if (held > 0) append(". $held held back by the 2-in-24-hours / 6-hours-apart rule")
             if (dupes > 0) append(". $dupes already had this exact message and will be skipped")
@@ -722,7 +767,7 @@ class MainActivity : Activity() {
                 "Your carrier's normal SMS rates apply. If Android warns about sending many messages, choose Always allow.")
             .setPositiveButton("Send") { _, _ ->
                 withPermissions(sendPermissions()) {
-                    ensureBackgroundAllowed { launch(full, broadcast, block, delay, qs, qe) }
+                    ensureBackgroundAllowed { launch(full, broadcast, block, delay, qs, qe, steady) }
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -741,7 +786,7 @@ class MainActivity : Activity() {
         return list.toTypedArray()
     }
 
-    private fun launch(text: String, broadcast: Boolean, block: Int, delay: Int, qStart: Int, qEnd: Int) {
+    private fun launch(text: String, broadcast: Boolean, block: Int, delay: Int, qStart: Int, qEnd: Int, steady: Int = 0) {
         saveSettings()
         Store.progressLine = "Starting…"
         val i = Intent(this, SendService::class.java)
@@ -752,6 +797,7 @@ class MainActivity : Activity() {
             .putExtra(SendService.EXTRA_DELAY, delay)
             .putExtra(SendService.EXTRA_QUIET_START, qStart)
             .putExtra(SendService.EXTRA_QUIET_END, qEnd)
+            .putExtra(SendService.EXTRA_PER_HOUR, steady)
         startForegroundService(i)
         refresh()
     }
@@ -866,6 +912,7 @@ class MainActivity : Activity() {
         }
         for (r in picked) {
             r.status = Status.SENT
+            ContactLog.record(this, r.number, r.name, ContactLog.EMAILED, "Email", subjText + ": " + r.personal(fpText, "Valued Client"), r.code)
             r.note = "Handed to email app (BCC) " + GoodNeighbour.when_(now)
             r.sentAt = now
             Store.recordSend(r.id, now)
@@ -929,6 +976,11 @@ class MainActivity : Activity() {
             REQ_HARVEST -> data.data?.let { loadHarvested(it) }
             REQ_INVITE -> data.data?.let { loadInvites(it) }
             REQ_MAIL -> {
+                data.getStringArrayExtra("phones")?.let { phones ->
+                    val names = data.getStringArrayExtra("phoneNames") ?: emptyArray()
+                    applyPhones(phones.mapIndexed { i, n -> (names.getOrNull(i) ?: "") to n })
+                    return
+                }
                 val emails = data.getStringArrayExtra("emails") ?: return
                 val names = data.getStringArrayExtra("names") ?: emptyArray()
                 applyHarvested(emails.mapIndexed { i, e -> e.lowercase() to (names.getOrNull(i) ?: "") })
@@ -986,7 +1038,12 @@ class MainActivity : Activity() {
         mobileOnly.isChecked = p.getBoolean("mobileOnly", false)
         message.setText(p.getString("message", ""))
         askReply.isChecked = p.getBoolean("askReply", true)
-        if (p.getBoolean("broadcast", false)) modeBroadcast.isChecked = true else modeBlocks.isChecked = true
+        when (p.getString("sendMode", null) ?: if (p.getBoolean("broadcast", false)) "broadcast" else "blocks") {
+            "broadcast" -> modeBroadcast.isChecked = true
+            "steady" -> modeSteady.isChecked = true
+            else -> modeBlocks.isChecked = true
+        }
+        perHour.setText(p.getInt("perHour", SendService.MAX_PER_HOUR).toString())
         subject.setText(p.getString("emailSubject", DEFAULT_SUBJECT))
         emailBody.setText(p.getString("emailBody", DEFAULT_EMAIL))
         blockSize.setText(p.getInt("block", 5).toString())
@@ -1009,6 +1066,8 @@ class MainActivity : Activity() {
             .putString("message", message.text.toString())
             .putBoolean("askReply", askReply.isChecked)
             .putBoolean("broadcast", modeBroadcast.isChecked)
+            .putString("sendMode", if (modeSteady.isChecked) "steady" else if (modeBroadcast.isChecked) "broadcast" else "blocks")
+            .putInt("perHour", (perHour.text.toString().toIntOrNull() ?: SendService.MAX_PER_HOUR).coerceIn(1, SendService.MAX_PER_HOUR))
             .putString("emailSubject", subject.text.toString())
             .putString("emailBody", emailBody.text.toString())
             .putInt("block", blockSize.text.toString().toIntOrNull() ?: 5)

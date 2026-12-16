@@ -33,6 +33,8 @@ class SendService : Service() {
         const val EXTRA_DELAY = "delay"          // minutes between blocks
         const val EXTRA_QUIET_START = "quietStart" // hour sending may start, -1 = any time
         const val EXTRA_QUIET_END = "quietEnd"     // hour sending must stop
+        const val EXTRA_PER_HOUR = "perHour"       // > 0: steady mode, at most this many texts per hour until all are sent
+        const val MAX_PER_HOUR = 100
 
         private const val CHANNEL = "sending"
         private const val NOTIF_ID = 7
@@ -55,6 +57,8 @@ class SendService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var quietStart = -1
     private var quietEnd = -1
+    private var perHour = 0
+    private val lastHour = ArrayDeque<Long>()   // send times in the past hour (steady mode)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -75,13 +79,26 @@ class SendService : Service() {
         delayMs = intent.getIntExtra(EXTRA_DELAY, 20).coerceAtLeast(1) * 60_000L
         quietStart = intent.getIntExtra(EXTRA_QUIET_START, -1)
         quietEnd = intent.getIntExtra(EXTRA_QUIET_END, -1)
+        perHour = intent.getIntExtra(EXTRA_PER_HOUR, 0).coerceIn(0, MAX_PER_HOUR)
+        if (perHour > 0) broadcast = false
+        lastHour.clear()
 
         queue.clear()
         val now = System.currentTimeMillis()
+        val numbersInThisSend = HashMap<String, String>()
         for (r in Store.recipients) {
             if (!r.selected || r.isEmail || r.id in Store.optOuts) continue
             if (r.status != Status.NEW && r.status != Status.FAILED && r.status != Status.HELD) continue
-            if (Store.fingerprint(r.id, text) in Store.sentLog) {
+            // Duplicate checks: the same number written two ways (+1 246…, 246…) counts once,
+            // and nobody gets the exact same message twice.
+            val key = Store.numberKey(r.number)
+            val first = numbersInThisSend[key]
+            if (first != null) {
+                r.status = Status.SKIPPED
+                r.note = "Duplicate: same number as $first in this send"
+                continue
+            }
+            if (Store.fingerprint(r.id, text) in Store.sentLog || Store.fingerprint(key, text) in Store.sentLog) {
                 r.status = Status.SKIPPED
                 r.note = "Already received this exact message"
                 continue
@@ -92,6 +109,7 @@ class SendService : Service() {
                 r.note = "Good-neighbour limit: next allowed " + GoodNeighbour.when_(next)
                 continue
             }
+            numbersInThisSend[key] = r.name.ifBlank { r.number }
             r.resetStatus()
             r.status = Status.QUEUED
             queue.addLast(r.id)
@@ -108,7 +126,7 @@ class SendService : Service() {
 
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NamesMiner:send").apply {
-            acquire(24 * 60 * 60 * 1000L)
+            acquire(7 * 24 * 60 * 60 * 1000L)
         }
         handler.post { step() }
         return START_NOT_STICKY
@@ -149,6 +167,17 @@ class SendService : Service() {
             finish("Done: $sentCount sent. Delivery reports and replies will keep updating.")
             return
         }
+        if (perHour > 0) {
+            // Steady mode: evenly spaced, and never more than perHour in any rolling hour.
+            val nowMs = System.currentTimeMillis()
+            lastHour.addLast(nowMs)
+            while (lastHour.isNotEmpty() && lastHour.first() < nowMs - 3_600_000L) lastHour.removeFirst()
+            var wait = 3_600_000L / perHour
+            if (lastHour.size >= perHour) wait = maxOf(wait, lastHour.first() + 3_600_000L - nowMs)
+            countdownEnd = SystemClock.elapsedRealtime() + wait
+            steadyTick()
+            return
+        }
         if (broadcast) {
             progress("Broadcast: $sentCount of $totalCount sent…")
             handler.postDelayed({ step() }, GAP_MS)
@@ -164,6 +193,16 @@ class SendService : Service() {
             progress("Block ${blockNo + 1} of $totalBlocks: $sentCount of $totalCount sent…")
             handler.postDelayed({ step() }, GAP_MS)
         }
+    }
+
+    private fun steadyTick() {
+        if (!Store.running) return
+        val left = countdownEnd - SystemClock.elapsedRealtime()
+        if (left <= 0) { step(); return }
+        val secs = (left + 999) / 1000
+        val wait = if (secs >= 120) "${(secs + 59) / 60} min" else "${secs}s"
+        progress("Up to $perHour per hour: $sentCount of $totalCount sent. Next in $wait")
+        handler.postDelayed({ steadyTick() }, if (left > 120_000) 15_000L else minOf(left, 5_000L))
     }
 
     private fun tick() {
@@ -215,10 +254,13 @@ class SendService : Service() {
             r.updatedAt = System.currentTimeMillis()
             r.sentAt = r.updatedAt
             Store.sentLog.add(Store.fingerprint(r.id, text))
+            Store.sentLog.add(Store.fingerprint(Store.numberKey(r.number), text))
             Store.recordSend(r.id, r.sentAt)
+            ContactLog.record(this, r.number, r.name, ContactLog.SENT, "SMS", body, r.code)
         } catch (e: Exception) {
             r.status = Status.FAILED
             r.note = e.message ?: "Could not send"
+            ContactLog.record(this, r.number, r.name, ContactLog.FAILED, "SMS", r.note)
         }
         Store.save(this)
         Store.changed()

@@ -52,7 +52,19 @@
 </header>
 <main>
   <section class="panel plus" id="plusPanel" hidden aria-labelledby="hPlus">
-    <h2 id="hPlus">Plus · Search Gmail, Yahoo and other mail by keyword</h2>
+    <h2 id="hPlus">Plus · Search emails, text messages and WhatsApp by keyword</h2>
+    <div class="fields" role="group" aria-label="Search in">
+      <span class="small">Search in:</span>
+      <label class="inline"><input type="checkbox" id="sEmail" checked> Emails (account)</label>
+      <label class="inline"><input type="checkbox" id="sWa"> WhatsApp chats (exported)</label>
+      <label class="inline"><input type="checkbox" id="sSms"> Text messages (phone backup)</label>
+    </div>
+    <div id="mFilesBox" hidden>
+      <label>WhatsApp chat exports (.txt or .zip) and text-message backups (.xml)
+        <input type="file" id="mFiles" multiple accept=".txt,.zip,.xml"></label>
+      <p class="note">WhatsApp: open a chat › ⋮ › More › Export chat › Without media, and send the file to this computer. Text messages: on the phone, back up texts with an app such as "SMS Backup &amp; Restore" (an .xml file) and copy it here. Names in WhatsApp chats are matched to numbers using the contacts loaded in step 1. Names Miner Plus on Android reads texts straight from the phone.</p>
+    </div>
+    <div id="mEmailBox">
     <p class="note">Finds everyone who sent you, received from you, or was copied on emails containing your keywords. It searches Inbox and Sent (outbox) folders and the account's contacts, then lets you message the people it finds. The password is used for this search only and is never saved.</p>
     <div class="row">
       <label>Account
@@ -85,7 +97,8 @@
       </ol>
       <p class="small">Each search then opens Microsoft's sign-in page with a one-time code (already copied, just paste). Two-step verification works, no password is stored, and the sign-in lasts until you close the app. Personal Outlook.com/Hotmail accounts: choose "Accounts in any organizational directory and personal Microsoft accounts" in step 2.</p>
     </details>
-    <label>Keywords (comma separated; blank = every message in the date range)
+    </div>
+    <label>Search terms: up to 6, comma separated (blank = every message in the date range)
       <input type="text" id="mKeywords" placeholder="e.g. TriSecure, Coopmed, health insurance"></label>
     <div class="fields" role="group" aria-label="Look for keywords in">
       <span class="small">Look in:</span>
@@ -94,6 +107,7 @@
       <label class="inline"><input type="checkbox" id="fFrom" checked> From</label>
       <label class="inline"><input type="checkbox" id="fTo" checked> To</label>
       <label class="inline"><input type="checkbox" id="fCc" checked> Cc</label>
+      <span class="small">(texts and WhatsApp: Body = message text; From/To/Cc = the person's name or number)</span>
     </div>
     <div class="fields" role="group" aria-label="Folders">
       <span class="small">Folders:</span>
@@ -117,6 +131,7 @@
     <div id="mResults" hidden>
       <div class="row">
         <button type="button" class="primary" id="mUse">Use selected as email list</button>
+        <button type="button" class="primary" id="mUsePhones">Use selected numbers for WhatsApp</button>
         <button type="button" id="mAddContacts">Add contacts found to step 1</button>
         <button type="button" id="mExportPeople">Export people (.csv)</button>
         <button type="button" id="mExportMsgs">Export messages (.csv)</button>
@@ -124,7 +139,7 @@
       <input type="text" id="mFilter" placeholder="Filter results…" aria-label="Filter results">
       <div class="scroll" style="max-height:340px;min-height:120px">
         <table>
-          <thead><tr><th scope="col"><input type="checkbox" id="mAll" checked aria-label="Select all"></th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Emails</th><th scope="col">From / To / Cc</th><th scope="col">Keywords</th><th scope="col">Last</th></tr></thead>
+          <thead><tr><th scope="col"><input type="checkbox" id="mAll" checked aria-label="Select all"></th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Phone</th><th scope="col">Emails / Texts / WhatsApp</th><th scope="col">From / To / Cc</th><th scope="col">Keywords</th><th scope="col">Last</th></tr></thead>
           <tbody id="mRows"></tbody>
         </table>
       </div>
@@ -247,6 +262,19 @@
       <button type="button" id="exportKyn">Export KYN codes sent</button>
       <button type="button" id="copyNums">Copy numbers</button>
       <button type="button" id="reportBtn" class="primary">Report</button>
+      <button type="button" id="histBtn">Contact history</button>
+    </div>
+    <div id="histBox" hidden>
+      <p class="small" id="histStats"></p>
+      <p class="note">Every contact is kept here, even after new lists or resets: what was sent, when and how, and what happened after. WhatsApp "Read" means the blue ticks you marked. Texts and emails can't report when they're opened; replies and delivery show instead.</p>
+      <div class="row">
+        <input type="text" id="histFilter" placeholder="Search name, number, email or message" aria-label="Search contact history">
+        <button type="button" id="histCsv">Export summary (.csv)</button>
+        <button type="button" id="histEvents">Export every event (.csv)</button>
+      </div>
+      <div class="scroll" style="max-height:320px;min-height:80px"><table>
+        <thead><tr><th scope="col">Name</th><th scope="col">Number / email</th><th scope="col">Times (text/email/WhatsApp)</th><th scope="col">Last contacted</th><th scope="col">Delivered / Read / Replied</th><th scope="col">Failed</th><th scope="col">Last status</th><th scope="col">Last message</th></tr></thead>
+        <tbody id="histRows"></tbody></table></div>
     </div>
     <div id="report" class="progress" hidden style="white-space:pre-wrap;max-height:50vh;overflow:auto"></div>
     <div class="row" id="reportActions" hidden>
@@ -312,6 +340,60 @@ const STATUSES = [
   ["Read", "Read (blue ✓✓)"], ["Replied", "Replied"], ["NotOnWA", "Failed: not on WhatsApp"],
   ["Failed", "Failed: other"], ["OptedOut", "Opted out"], ["Skipped", "Skipped: already had this message"]];
 const statusLabel = (k) => (STATUSES.find(x => x[0] === k) || ["", k])[1];
+
+// ---------- Contact history: a lasting record of every client contact ----------
+// Kept apart from the working list, so it survives new imports, resets and new tags.
+let clog = store.get("contactLog", {});
+const clogKey = (contact) => String(contact).includes("@") ? "mailto:" + String(contact).replace(/^mailto:/, "").trim().toLowerCase() : "tel:" + String(contact).replace(/\D/g, "").slice(-10);
+function clogRecord(r, type, channel, text) {
+  const contact = r.kind === "email" ? r.number : (r.wa || r.number);
+  if (!contact) return;
+  const k = clogKey(contact), now = Date.now();
+  const p = clog[k] || (clog[k] = { name: "", contact: r.kind === "email" ? r.number : r.number, code: "", first: 0, last: 0, times: 0, sms: 0, email: 0, whatsapp: 0,
+    delivered: 0, read: 0, failed: 0, replies: 0, lastStatus: "", lastStatusAt: 0, lastMessage: "", readAt: 0, repliedAt: 0, optedOutAt: 0, events: [] });
+  if (r.name && r.name !== contact) p.name = r.name;
+  if (r.code) p.code = r.code;
+  const short = String(text || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  if (type === "Sent" || type === "Emailed") {
+    p.times++; if (!p.first) p.first = now; p.last = now; if (short) p.lastMessage = short;
+    if (channel === "Email") p.email++; else if (channel === "WhatsApp") p.whatsapp++; else p.sms++;
+  }
+  else if (type === "Delivered") p.delivered++;
+  else if (type === "Read") { p.read++; p.readAt = now; }
+  else if (type === "Replied") { p.replies++; p.repliedAt = now; }
+  else if (type === "Failed" || type === "Bounced" || type === "Not on WhatsApp") p.failed++;
+  else if (type === "Opted out") p.optedOutAt = now;
+  p.lastStatus = type; p.lastStatusAt = now;
+  p.events.push({ t: now, type, channel, text: short });
+  if (p.events.length > 50) p.events.splice(0, p.events.length - 50);
+  store.set("contactLog", clog);
+}
+function clogSummary(r) {
+  const p = clog[clogKey(r.kind === "email" ? r.number : (r.wa || r.number))];
+  if (!p || (!p.times && !p.replies)) return "";
+  const days = p.last ? Math.floor((Date.now() - p.last) / 86400000) : -1;
+  return [days < 0 ? "" : "Last contacted " + (days === 0 ? "today" : days === 1 ? "yesterday" : days + " days ago"),
+    p.times + " time" + (p.times === 1 ? "" : "s"), p.read ? "read" : "", p.replies ? "replied" : "", p.optedOutAt ? "opted out" : ""].filter(Boolean).join(" · ");
+}
+const fmtDT = (t) => t ? new Date(t).toLocaleString() : "";
+function clogCsv() {
+  const rows = Object.values(clog).sort((a, b) => Math.max(b.last, b.lastStatusAt) - Math.max(a.last, a.lastStatusAt));
+  return ["Name,Number or email,Times contacted,First contacted,Last contacted,Texts,Emails,WhatsApp,Delivered,Read (opened),Read at,Replies,Replied at,Failed,Opted out at,Last status,Last message,Code"]
+    .concat(rows.map(p => [p.name, p.contact, p.times, fmtDT(p.first), fmtDT(p.last), p.sms, p.email, p.whatsapp, p.delivered, p.read, fmtDT(p.readAt), p.replies, fmtDT(p.repliedAt), p.failed, fmtDT(p.optedOutAt), p.lastStatus, p.lastMessage, p.code].map(v => csvCellH(v)).join(","))).join("\r\n");
+}
+function clogEventsCsv() {
+  const ev = Object.values(clog).flatMap(p => p.events.map(e => [p, e])).sort((a, b) => b[1].t - a[1].t);
+  return ["When,Name,Number or email,What happened,Channel,Message"].concat(ev.map(([p, e]) => [fmtDT(e.t), p.name, p.contact, e.type, e.channel, e.text].map(v => csvCellH(v)).join(","))).join("\r\n");
+}
+function csvCellH(v) { v = String(v ?? ""); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function renderHistory() {
+  const q = $("histFilter").value.trim().toLowerCase();
+  const all = Object.values(clog).sort((a, b) => Math.max(b.last, b.lastStatusAt) - Math.max(a.last, a.lastStatusAt));
+  const list = all.filter(p => !q || (p.name + " " + p.contact + " " + p.lastMessage + " " + p.code).toLowerCase().includes(q));
+  $("histStats").textContent = `${all.length} people contacted · ${all.reduce((n, p) => n + p.times, 0)} messages · ${all.filter(p => p.read).length} read · ${all.filter(p => p.replies).length} replied · ${all.filter(p => p.optedOutAt).length} opted out` + (q ? ` · showing ${list.length}` : "");
+  $("histRows").innerHTML = list.slice(0, 2000).map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.contact)}</td><td>${p.times} (${p.sms}/${p.email}/${p.whatsapp})</td><td>${fmtDT(p.last)}</td><td>${p.delivered} / ${p.read} / ${p.replies}</td><td>${p.failed}</td><td>${esc(p.lastStatus)}${p.optedOutAt ? " · opted out" : ""}</td><td>${esc(p.lastMessage.slice(0, 80))}</td></tr>`).join("")
+    || `<tr><td colspan="8" class="note">Nobody contacted yet.</td></tr>`;
+}
 function hash(t) { let h = 5381; t = t.trim().replace(/\s+/g, " "); for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
 const fp = (r) => r.wa + "|" + hash(template());
 
@@ -488,7 +570,7 @@ function rebuild() {
   const all = $("whoAll").checked, email = isEmailMode(), pres = prefixesNow();
   const cc = $("cc").value, area = $("area").value;
   const old = new Map(rows.map(r => [r.key, r]));
-  const seen = new Map();
+  const seen = new Map(), seenTail = new Set();
   const keepOld = (key, row) => {
     const o = old.get(key);
     row.selected = optOuts.has(key) ? false : (o ? o.selected : row.selected);
@@ -497,7 +579,7 @@ function rebuild() {
     return row;
   };
   for (const c of contacts) {
-    if (!all && !c.invite && !c.names.some(n => matches(n, tags))) continue;
+    if (!all && !c.invite && !c.found && !c.names.some(n => matches(n, tags))) continue;
     const first = firstName([c.given, c.display, ...c.names], all ? [] : tags);
     const phones = c.phones.filter(p => email || !mobileOnly || p.label === "Mobile")
       .map(p => { const wa = intl(p.number, cc, area); return { p, wa, pre: localPrefix(wa, p.number) }; });
@@ -508,7 +590,10 @@ function rebuild() {
       for (const x of q) {
         const key = x.wa || x.p.number.replace(/[^\d+]/g, "");
         if (key.replace(/\D/g, "").length < 3 || seen.has(key)) continue;
-        seen.set(key, keepOld(key, { key, kind: "wa", name: name || x.p.number, first, number: x.p.number, label: x.p.label, wa: x.wa, pre: x.pre, selected: !all || !!c.invite, code: c.code || "", link: c.link || "" }));
+        const tail = "tel:" + key.replace(/\D/g, "").slice(-10);   // same number written two ways counts once
+        if (seenTail.has(tail)) continue;
+        seenTail.add(tail);
+        seen.set(key, keepOld(key, { key, kind: "wa", name: name || x.p.number, first, number: x.p.number, label: x.p.label, wa: x.wa, pre: x.pre, selected: !all || !!c.invite || !!c.found, code: c.code || "", link: c.link || "" }));
       }
     } else {
       for (const e of (c.emails || [])) {
@@ -553,7 +638,7 @@ function render() {
       const st = ok ? sel : "Needs country code";
       const cls = ok ? "" : "st-Needs";
       const dest = r.kind === "email" ? esc(r.number) : (r.wa ? "+" + esc(r.wa) : "—");
-      const extra = [r.label, r.pre ? "code " + r.pre : "", r.code ? "passport " + r.code : "", r.note || ""].filter(Boolean).map(esc).join(" · ");
+      const extra = [r.label, r.pre ? "code " + r.pre : "", r.code ? "passport " + r.code : "", r.note || "", clogSummary(r)].filter(Boolean).map(esc).join(" · ");
       return `<tr><td><input type="checkbox" data-i="${i}" aria-label="Send to ${esc(r.name)}" ${r.selected ? "checked" : ""}></td>
         <td>${esc(r.name)}</td><td>${esc(r.number)}<div class="small">${extra}</div></td>
         <td>${dest}</td><td class="${cls}">${st}</td>
@@ -627,7 +712,8 @@ function openChat(r) {
   if (na > Date.now()) { r.status = "Held"; r.note = "Next allowed " + fmtTime(na); save(); render(); alert(r.name + " has had 2 messages in 24 hours or one in the last 6 hours. Next allowed " + fmtTime(na) + "."); return false; }
   const text = encodeURIComponent(composed(r));
   const url = $("via").value === "app" ? `whatsapp://send?phone=${r.wa}&text=${text}` : `https://wa.me/${r.wa}?text=${text}`;
-  openUrl(url); sentLog.add(fp(r)); recordSend(r.wa, Date.now()); r.status = "Opened"; r.note = ""; save(); render(); return true;
+  openUrl(url); sentLog.add(fp(r)); recordSend(r.wa, Date.now()); r.status = "Opened"; r.note = "";
+  clogRecord(r, "Sent", "WhatsApp", composed(r)); save(); render(); return true;
 }
 function eligible(r, now, fpText) {
   if (!r.selected) return false;
@@ -743,6 +829,7 @@ function emailBlock(mode) {   // mode: "blast" (one draft, BCC), "drafts" (one p
   for (const r of picked) {
     r.status = "Drafted"; r.note = (mode === "blast" ? "In blast draft (BCC) " : asDrafts ? "Draft created " : "Handed to email app ") + fmtTime(now);
     sentLog.add(r.key + "|" + hash(fpText)); recordSend(r.key, now);
+    clogRecord(r, "Emailed", "Email", subj + ": " + fpText);
   }
   const gap = Math.max(0, parseFloat($("gapMin").value) || 0) * 60000;
   nextAllowedAt = gap && rows.some(r => r.kind === "email" && r.selected && (!r.status || r.status === "Held")) ? now + gap : 0;
@@ -915,10 +1002,16 @@ $("rows").addEventListener("change", e => {
     const k = r.kind === "email" ? r.key : r.wa;
     if (v === "OptedOut") { optOuts.add(k); r.selected = false; } else optOuts.delete(k);
     if (r.kind !== "email" && (v === "" || v === "Failed" || v === "NotOnWA")) sentLog.delete(fp(r)); // not received: allow a later retry
+    const LOGGED = { Sent: "Sent ✓", Delivered: "Delivered", Read: "Read", Replied: "Replied", NotOnWA: "Not on WhatsApp", Failed: "Failed", OptedOut: "Opted out", Bounced: "Bounced" };
+    if (LOGGED[v]) clogRecord(r, v === "Sent" ? "Sent ✓" : LOGGED[v], r.kind === "email" ? "Email" : "WhatsApp", "");
     r.status = v; save(); render(); if (!$("report").hidden) $("report").textContent = buildReport();
   }
 });
 $("rows").addEventListener("click", e => { const i = e.target.dataset.open; if (i !== undefined) openChat(rows[i]); });
+$("histBtn").onclick = () => { const h = !$("histBox").hidden; $("histBox").hidden = h; if (!h) renderHistory(); };
+$("histFilter").oninput = renderHistory;
+$("histCsv").onclick = () => download("names-miner-contact-history.csv", "\uFEFF" + clogCsv(), "text/csv");
+$("histEvents").onclick = () => download("names-miner-contact-events.csv", "\uFEFF" + clogEventsCsv(), "text/csv");
 $("reportBtn").onclick = () => { const h = !$("report").hidden; $("report").hidden = h; $("reportActions").hidden = h; if (!h) $("report").textContent = buildReport(); };
 $("exportReport").onclick = () => download("names-miner-report.txt", buildReport(), "text/plain");
 $("exportNotSeen").onclick = () => {
@@ -981,11 +1074,12 @@ function mUpdateProvider() {
   $("mUser").placeholder = { microsoft: "admin@coopmed.com", gmail: "you@gmail.com", yahoo: "you@yahoo.com", icloud: "you@icloud.com", aol: "you@aol.com", zoho: "you@zoho.com", other: "you@example.com" }[p];
 }
 const mFmtDate = (t) => t ? new Date(t).toISOString().slice(0, 10) : "";
-function mShown() { const q = $("mFilter").value.trim().toLowerCase(); return mPeople.filter(p => !q || (p.name + " " + p.email + " " + p.keywords.join(" ")).toLowerCase().includes(q)); }
+function mShown() { const q = $("mFilter").value.trim().toLowerCase(); return mPeople.filter(p => !q || (p.name + " " + p.email + " " + (p.phone || "") + " " + p.keywords.join(" ")).toLowerCase().includes(q)); }
 function mRender() {
   $("mResults").hidden = !mPeople.length && !mMessages.length && !mCards.length;
-  $("mRows").innerHTML = mShown().slice(0, 3000).map(p => `<tr><td><input type="checkbox" data-m="${esc(p.email)}" ${p.sel ? "checked" : ""} aria-label="Select ${esc(p.email)}"></td><td>${esc(p.name)}</td><td>${esc(p.email)}</td><td>${p.count}</td><td>${p.from} / ${p.to} / ${p.cc}</td><td>${esc(p.keywords.join(", "))}</td><td>${mFmtDate(p.last)}</td></tr>`).join("")
-    || `<tr><td colspan="7" class="note">No people found.</td></tr>`;
+  $("mUse").hidden = !mPeople.some(p => p.email); $("mUsePhones").hidden = !mPeople.some(p => p.phone);
+  $("mRows").innerHTML = mShown().slice(0, 3000).map(p => `<tr><td><input type="checkbox" data-m="${esc(p.email)}" ${p.sel ? "checked" : ""} aria-label="Select ${esc(p.email)}"></td><td>${esc(p.name)}</td><td>${esc(p.email)}</td><td>${esc(p.phone || (p.wa && !p.email ? "no number" : ""))}</td><td>${p.count || 0} / ${p.texts || 0} / ${p.wa || 0}</td><td>${p.from} / ${p.to} / ${p.cc}</td><td>${esc(p.keywords.join(", "))}</td><td>${mFmtDate(p.last)}</td></tr>`).join("")
+    || `<tr><td colspan="8" class="note">No people found.</td></tr>`;
   $("mMsgSummary").textContent = `Matching messages (${mMessages.length})`;
   $("mMsgRows").innerHTML = mMessages.slice(0, 1000).map(m => `<tr><td>${mFmtDate(m.date)}</td><td>${esc(m.folders.join(", "))}</td><td>${esc(m.from)}</td><td>${esc([m.to, m.cc].filter(Boolean).join("; ").slice(0, 200))}</td><td>${esc(m.subject)}</td><td>${esc(m.keywords.join(", "))}</td></tr>`).join("");
   $("mAddContacts").hidden = !mCards.length;
@@ -1000,7 +1094,13 @@ async function mSearch() {
     folders: { inbox: $("bInbox").checked, sent: $("bSent").checked, drafts: $("bDrafts").checked, archive: $("bArchive").checked, other: $("bOther").checked },
     since: $("mSince").value || null, max: $("mMax").value, skipAutomated: $("mSkipAuto").checked, skipMe: true
   };
-  if (cfg.provider === "microsoft") {
+  cfg.keywords = [...new Map(cfg.keywords.map(k => [k.toLowerCase(), k])).values()];
+  if (cfg.keywords.length > 6) { $("mStatus").innerHTML = `<span class="err">Up to 6 search terms at a time; you have ${cfg.keywords.length}. Remove some and search again.</span>`; return; }
+  const useEmail = $("sEmail").checked, useWa = $("sWa").checked, useSms = $("sSms").checked;
+  if (!useEmail && !useWa && !useSms) { $("mStatus").innerHTML = '<span class="err">Tick at least one place to search: emails, WhatsApp or text messages.</span>'; return; }
+  if ((useWa || useSms) && !$("mFiles").files.length) { $("mStatus").innerHTML = '<span class="err">Choose the WhatsApp exports or text-message backup files first.</span>'; return; }
+  if (!useEmail) {}
+  else if (cfg.provider === "microsoft") {
     if (!cfg.user) { $("mStatus").innerHTML = '<span class="err">Enter the Microsoft 365 email address, e.g. admin@coopmed.com.</span>'; return; }
     if (!/^[0-9a-f-]{36}$/i.test(cfg.clientId)) { $("mStatus").innerHTML = '<span class="err">Enter the App (client) ID from the Microsoft app registration. The setup steps are just above.</span>'; $("mMsSetup").open = true; return; }
   } else if (!cfg.user || !cfg.pass) { $("mStatus").innerHTML = '<span class="err">Enter the email address and its app password.</span>'; return; }
@@ -1008,8 +1108,9 @@ async function mSearch() {
   mRunning = true; $("mGo").disabled = true; $("mStop").disabled = false;
   window.nm.onMailProgress(t => { $("mStatus").textContent = t; });
   const notes = [];
+  mPeople = []; mMessages = []; mCards = [];
   try {
-    const anyFolder = Object.values(cfg.folders).some(Boolean);
+    const anyFolder = useEmail && Object.values(cfg.folders).some(Boolean);
     if (anyFolder) {
       const r = await window.nm.mailSearch(cfg);
       if (!r.ok) { $("mStatus").innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
@@ -1017,7 +1118,7 @@ async function mSearch() {
       mPeople = r.people.map(p => ({ ...p, sel: true }));
       notes.push(`${r.messages.length} matching message${r.messages.length === 1 ? "" : "s"} in ${r.folders.join(", ")}; ${r.people.length} people.` + (r.truncated ? " Some folders had more matches than the limit; the newest were kept." : "") + (r.cancelled ? " Stopped early." : ""));
     }
-    if ($("mContacts").checked) {
+    if (useEmail && $("mContacts").checked) {
       const c = await window.nm.contactsSearch(cfg);
       if (!c.ok) notes.push("Contacts: " + c.error);
       else {
@@ -1034,16 +1135,162 @@ async function mSearch() {
         notes.push(`${mCards.length} of ${c.cards.length} address-book contacts match.`);
       }
     } else mCards = [];
+    if (useWa || useSms) notes.push(await mSearchFiles(cfg, useWa, useSms));
   } catch (e) {
     $("mStatus").innerHTML = `<span class="err">${esc(e.message || e)}</span>`; return;
   } finally {
     mRunning = false; $("mGo").disabled = false; $("mStop").disabled = true; $("mPass").value = "";
   }
-  $("mStatus").textContent = notes.join(" ") + (cfg.provider === "microsoft" ? " Microsoft sign-in stays active until you close the app." : " The password was cleared.");
+  $("mStatus").textContent = notes.join(" ") + (!useEmail ? "" : cfg.provider === "microsoft" ? " Microsoft sign-in stays active until you close the app." : " The password was cleared.");
   mRender();
+}
+
+// ---------- WhatsApp chat exports and text-message backups ----------
+async function zipTexts(buf) {
+  // Reads the .txt files inside a .zip (WhatsApp exports), using the browser's own inflate.
+  const v = new DataView(buf), u8 = new Uint8Array(buf), out = [];
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("not a zip file");
+  let p = v.getUint32(eocd + 16, true);
+  const n = v.getUint16(eocd + 10, true);
+  for (let k = 0; k < n; k++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break;
+    const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
+    const nlen = v.getUint16(p + 28, true), elen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true), lho = v.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + elen + clen;
+    if (!/\.txt$/i.test(name)) continue;
+    const start = lho + 30 + v.getUint16(lho + 26, true) + v.getUint16(lho + 28, true);
+    const data = u8.subarray(start, start + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else continue;
+    out.push(new TextDecoder().decode(bytes));
+  }
+  return out;
+}
+const WA_LINE = /^\[?(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}),?\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s?(?:[AaPp]\.?\s?[Mm]\.?)?)\]?\s*(?:[-–]\s*)?([^:]{1,80}?):\s(.*)$/;
+const PHONE_LIKE = /^\+?[\d\s().-]{7,}$/;
+const numKey = (n) => "tel:" + String(n).replace(/\D/g, "").slice(-10);
+function mMatch(kws, fields, body, who) {
+  if (!kws.length) return [];
+  const b = body.toLowerCase(), w = who.toLowerCase();
+  const hits = kws.filter(k => (fields.body && b.includes(k.toLowerCase())) || (fields.who && w.includes(k.toLowerCase())));
+  return hits.length ? hits : null;
+}
+function mAddHit(map, name, number, hits, date, role, source, kind) {
+  const key = number ? numKey(number) : "wa:" + name.toLowerCase();
+  let p = map.get(key) || (number ? mPeople.find(x => x.phone && numKey(x.phone) === key) : null);
+  if (!p) { p = { email: "", phone: "", name: "", count: 0, texts: 0, wa: 0, from: 0, to: 0, cc: 0, last: 0, folders: [], keywords: [], sel: true }; mPeople.push(p); }
+  map.set(key, p);
+  if (!p.name || p.name === p.phone) p.name = name || number;
+  if (!p.phone && number) p.phone = number;
+  p[kind]++; p[role]++;
+  p.last = Math.max(p.last || 0, date || 0);
+  hits.forEach(k => { if (!p.keywords.includes(k)) p.keywords.push(k); });
+  if (!p.folders.includes(source)) p.folders.push(source);
+}
+async function mSearchFiles(cfg, useWa, useSms) {
+  const kws = cfg.keywords, fields = { body: cfg.fields.includes("body"), who: ["from", "to", "cc"].some(f => cfg.fields.includes(f)) };
+  const since = cfg.since ? Date.parse(cfg.since) : 0;
+  const byName = new Map();
+  for (const c of contacts) {
+    const ph = (c.phones || []).find(p => p.label === "Mobile") || (c.phones || [])[0];
+    if (ph) for (const n of [c.display, ...(c.names || [])]) if (n && !byName.has(n.toLowerCase())) byName.set(n.toLowerCase(), ph.number);
+  }
+  const map = new Map(mPeople.filter(p => p.phone).map(p => [numKey(p.phone), p]));
+  const notes = [];
+  let waMsgs = 0, waHits = 0, waChats = 0, smsMsgs = 0, smsHits = 0;
+  const waFiles = [];   // [{ partner, messages: [{sender, body}] }]
+  for (const f of $("mFiles").files) {
+    $("mStatus").textContent = "Reading " + f.name + "…";
+    const lower = f.name.toLowerCase();
+    if (lower.endsWith(".xml")) {
+      if (!useSms) continue;
+      const doc = new DOMParser().parseFromString(await f.text(), "application/xml");
+      for (const el of doc.getElementsByTagName("sms")) {
+        smsMsgs++;
+        const addr = el.getAttribute("address") || "";
+        if (addr.replace(/\D/g, "").length < 6) continue;
+        const date = +el.getAttribute("date") || 0;
+        if (since && date && date < since) continue;
+        const name = (el.getAttribute("contact_name") || "").replace(/^\(Unknown\)$/i, "");
+        const hits = mMatch(kws, fields, el.getAttribute("body") || "", name + " " + addr);
+        if (!hits) continue;
+        smsHits++;
+        mAddHit(map, name, addr, hits, date, el.getAttribute("type") === "1" ? "from" : "to", "Text messages", "texts");
+      }
+      continue;
+    }
+    if (!useWa) continue;
+    const texts = lower.endsWith(".zip") ? await zipTexts(await f.arrayBuffer()) : [await f.text()];
+    const pm = /WhatsApp Chat (?:with|-|–)\s*(.+?)(?:\.txt|\.zip)?$/i.exec(f.name);
+    for (const t of texts) {
+      waChats++;
+      const msgs = []; let cur = null;
+      for (const raw of t.split(/\r?\n/)) {
+        const line = raw.replace(/[‎‏]/g, "").replace(/[  ]/g, " ");
+        const m = WA_LINE.exec(line);
+        if (m) { cur = { sender: m[3].trim(), body: m[4] }; msgs.push(cur); }
+        else if (cur) cur.body += "\n" + line;
+      }
+      waFiles.push({ partner: pm ? pm[1].trim() : null, messages: msgs });
+    }
+  }
+  if (useWa && waFiles.length) {
+    // The owner of the phone appears in every chat exported from it.
+    const count = new Map();
+    for (const wf of waFiles) for (const s of new Set(wf.messages.map(m => m.sender))) count.set(s, (count.get(s) || 0) + 1);
+    const owner = new Set(waFiles.length >= 2 ? [...count].filter(([, n]) => n === waFiles.length).map(([s]) => s) : []);
+    const numberOf = (who) => PHONE_LIKE.test(who) ? who : (byName.get(who.toLowerCase()) || "");
+    for (const wf of waFiles) for (const m of wf.messages) {
+      waMsgs++;
+      const num = numberOf(m.sender);
+      const hits = mMatch(kws, fields, m.body, m.sender + " " + num);
+      if (!hits) continue;
+      waHits++;
+      if (!owner.has(m.sender)) mAddHit(map, PHONE_LIKE.test(m.sender) ? "" : m.sender, num, hits, 0, "from", "WhatsApp", "wa");
+      const p = wf.partner;
+      if (p && p.toLowerCase() !== m.sender.toLowerCase() && !owner.has(p)) mAddHit(map, PHONE_LIKE.test(p) ? "" : p, numberOf(p), hits, 0, "to", "WhatsApp", "wa");
+    }
+  }
+  if (useWa) notes.push(`${waHits} of ${waMsgs} WhatsApp message${waMsgs === 1 ? "" : "s"} in ${waChats} chat${waChats === 1 ? "" : "s"} matched.`);
+  if (useSms) notes.push(`${smsHits} of ${smsMsgs} text message${smsMsgs === 1 ? "" : "s"} matched.`);
+  const noNum = mPeople.filter(p => p.wa && !p.phone && !p.email).length;
+  if (noNum) notes.push(`${noNum} WhatsApp name${noNum === 1 ? " isn't" : "s aren't"} in the step 1 contacts, so no number.`);
+  return notes.join(" ");
 }
 if (PLUS) {
   $("plusPanel").hidden = false;
+  const srcUi = () => { $("mEmailBox").hidden = !$("sEmail").checked; $("mFilesBox").hidden = !($("sWa").checked || $("sSms").checked); };
+  ["sEmail", "sWa", "sSms"].forEach(id => { const v = store.get("m_" + id, null); if (v !== null) $(id).checked = v; $(id).onchange = () => { store.set("m_" + id, $(id).checked); srcUi(); }; });
+  srcUi();
+  $("mUsePhones").onclick = () => {
+    const sel = mPeople.filter(p => p.sel && p.phone);
+    if (!sel.length) { alert("None of the ticked people has a phone number."); return; }
+    const have = new Set(contacts.flatMap(c => (c.phones || []).map(p => numKey(p.number))));
+    let added = 0;
+    for (const p of sel) {
+      const k = numKey(p.phone);
+      const existing = contacts.find(c => (c.phones || []).some(x => numKey(x.number) === k));
+      if (existing) { existing.found = true; continue; }
+      if (have.has(k)) continue;
+      have.add(k); added++;
+      contacts.push({ display: p.name || p.phone, given: "", names: [p.name || p.phone], phones: [{ number: p.phone, label: "Mobile" }], emails: p.email ? [p.email] : [], found: true });
+    }
+    // Only the people found stay selected for this send.
+    const keys = new Set(sel.map(p => numKey(p.phone)));
+    contacts.forEach(c => { if (c.found && !(c.phones || []).some(x => keys.has(numKey(x.number)))) delete c.found; });
+    store.set("contacts", contacts);
+    $("chWa").checked = true; updateChannelUi();
+    rows.forEach(r => r.selected = false);
+    rebuild();
+    rows.forEach(r => { if (r.status !== "OptedOut") r.selected = keys.has(numKey(r.number)); });
+    save(); render();
+    alert(`${sel.length} numbers selected for WhatsApp (${added} new to your list). Same numbers written differently count once.`);
+  };
   document.title = "Names Miner Plus";
   document.querySelector("header h1").textContent = "Names Miner Plus";
   ["mProvider", "mUser", "mClient", "mHost", "mPort", "mDav", "mKeywords", "mMax"].forEach(id => { const v = store.get("m_" + id, null); if (v !== null) $(id).value = v; });

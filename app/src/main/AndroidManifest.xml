@@ -45,5 +45,6 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+            <activity android:name=".HistoryActivity" android:exported="false" android:label="Contact history" />
     </application>
 </manifest>

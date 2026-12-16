@@ -97,6 +97,9 @@ object Store {
     /** Send times per person (number or email), for the 2-per-24-hours / 6-hours-apart rule. */
     val history = mutableMapOf<String, MutableList<Long>>()
 
+    /** The same phone number however it was written: "tel:" + its last 10 digits (or all, if fewer). */
+    fun numberKey(number: String): String = "tel:" + number.filter { it.isDigit() }.takeLast(10)
+
     fun fingerprint(id: String, template: String): String =
         id + "|" + template.trim().replace(Regex("\\s+"), " ").hashCode()
 

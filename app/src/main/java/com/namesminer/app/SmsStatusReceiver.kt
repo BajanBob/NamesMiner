@@ -29,6 +29,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
                 } else if (r.status != Status.CONFIRMED && r.status != Status.DELIVERED) {
                     r.status = Status.FAILED
                     r.note = sendError(resultCode)
+                    ContactLog.record(context, r.number, r.name, ContactLog.FAILED, "SMS", r.note)
                 }
             }
             ACTION_DELIVERED -> {
@@ -40,11 +41,13 @@ class SmsStatusReceiver : BroadcastReceiver() {
                         ) {
                             r.status = Status.DELIVERED
                             r.note = ""
+                            ContactLog.record(context, r.number, r.name, ContactLog.DELIVERED, "SMS")
                         }
                     }
                     -1 -> if (r.status != Status.CONFIRMED) {
                         r.status = Status.FAILED
                         r.note = "Network reported it could not be delivered"
+                        ContactLog.record(context, r.number, r.name, ContactLog.FAILED, "SMS", r.note)
                     }
                     else -> Unit // still pending at the network; a later report may follow
                 }

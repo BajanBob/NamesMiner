@@ -685,6 +685,10 @@ def main():
         a.target = [a.user or a.microsoft or "admin@coopmed.com"]
         print(f"No keywords given: listing everyone who emailed, or was emailed by, {a.target[0]}.")
     own = [x for x in (a.user, a.microsoft) if x]
+    if a.keyword:
+        a.keyword = list(dict.fromkeys(k.strip() for k in a.keyword if k.strip()))
+        if len(a.keyword) > 6:
+            fail(f"Up to 6 search terms at a time; you gave {len(a.keyword)}. Run it again with fewer.", interactive)
     col = Collector(a.target, own, a.keyword, fields, a.skip_automated, a.exclude_domain, a.addresses_in_text)
 
     if a.imap:

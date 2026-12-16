@@ -145,3 +145,18 @@ No password is stored. The sign-in lasts until the app is closed.
 The same ID works on every computer and phone in that organisation.
 
 Computer tool, command line: `EmailContacts.exe --microsoft admin@coopmed.com --client-id <ID> --keyword TriSecure`. When started by double-click, choose option 5.
+
+## v1.8: texts and WhatsApp search, 100 texts per hour, contact history
+
+- **Search emails, text messages and WhatsApp (Plus):** tick any of the three. Use up to **6 search terms**. *Body* means the message text; *From/To/Cc* means the person's name or number.
+  - **Phone:** texts are read straight from the phone (it asks permission once). WhatsApp chats come from exports: in a chat › ⋮ › More › Export chat › Without media, then choose the files.
+  - **Computer:** WhatsApp exports (.txt/.zip) and text-message backups (.xml from apps such as "SMS Backup & Restore").
+  - **Results:** each person found shows how many emails, texts and WhatsApp messages matched. *Use as text list* (phone) or *Use selected numbers for WhatsApp* (computer) loads them for sending.
+  - **Names and numbers:** WhatsApp names are matched to numbers through your contacts. Your own name, which appears in every exported chat, is left out.
+- **Automatic sending:** up to 100 texts per hour, evenly spaced (one every 36 s at 100). It keeps going hour after hour until everyone selected is sent, and still respects quiet hours and the good-neighbour limits.
+  - **Duplicates:** a number written two ways (+1 246…, 246…) is sent once, and nobody gets the exact same message twice.
+  - **Android prompt:** Android asks before an app sends more than about 30 texts in 30 minutes. Choose *Always allow*.
+- **Contact history:** a lasting record of every contact, kept even after new lists or resets.
+  - **What it records:** when and how each person was messaged (text, email, WhatsApp), the message, delivery reports, failures, replies, YES confirmations, opt-outs and passport codes. On the computer it also keeps WhatsApp *Read* (blue ticks) that you mark.
+  - **Where to see it:** each contact row shows "Last contacted … · N times". *History* (phone) and *Contact history* (computer) let you search and export a summary CSV or every event.
+  - **Opened texts:** texts and emails can't report when they are opened; delivery and replies show instead.
