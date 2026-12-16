@@ -160,3 +160,8 @@ Computer tool, command line: `EmailContacts.exe --microsoft admin@coopmed.com --
   - **What it records:** when and how each person was messaged (text, email, WhatsApp), the message, delivery reports, failures, replies, YES confirmations, opt-outs and passport codes. On the computer it also keeps WhatsApp *Read* (blue ticks) that you mark.
   - **Where to see it:** each contact row shows "Last contacted … · N times". *History* (phone) and *Contact history* (computer) let you search and export a summary CSV or every event.
   - **Opened texts:** texts and emails can't report when they are opened; delivery and replies show instead.
+
+## v1.8.1: sending without the SMS permission
+
+- **No-permission mode:** "One by one through my Messages app (no SMS permission needed)" opens each text in the phone's Messages app, ready to send. Tap Send, come back, then tap **Open next in Messages**. It uses the same duplicate checks, good-neighbour limits and contact history as automatic sending. Delivery reports and automatic reply tracking need the permission, so they aren't recorded in this mode.
+- **If the permission is refused:** Names Miner now explains what's off and offers **Open settings** (the app's own Settings page, for *Allow restricted settings* and then *SMS › Allow*) or **Use Messages app**.

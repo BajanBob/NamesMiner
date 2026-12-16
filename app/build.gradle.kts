@@ -11,8 +11,8 @@ android {
         applicationId = "com.namesminer.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.8"
+        versionCode = 11
+        versionName = "1.8.1"
     }
 
     // One fixed signing key so each new build installs over the previous one.

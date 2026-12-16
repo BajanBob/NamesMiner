@@ -89,6 +89,7 @@ class MainActivity : Activity() {
     private lateinit var emailPerBlast: EditText
     private lateinit var blockSize: EditText
     private lateinit var modeSteady: RadioButton
+    private lateinit var modeManual: RadioButton
     private lateinit var perHour: EditText
     private lateinit var delayMin: EditText
     private lateinit var quietOn: CheckBox
@@ -239,7 +240,9 @@ class MainActivity : Activity() {
         modeBlocks = RadioButton(this).apply { text = "In blocks"; id = View.generateViewId() }
         modeBroadcast = RadioButton(this).apply { text = "One-time broadcast to everyone selected"; id = View.generateViewId() }
         modeSteady = RadioButton(this).apply { text = "Automatic: up to the number per hour below, until all are sent"; id = View.generateViewId() }
-        smsBox.addView(RadioGroup(this).apply { addView(modeSteady); addView(modeBlocks); addView(modeBroadcast) })
+        modeManual = RadioButton(this).apply { text = "One by one through my Messages app (no SMS permission needed)"; id = View.generateViewId() }
+        modeManual.setOnCheckedChangeListener { _, _ -> updateChannelUi() }
+        smsBox.addView(RadioGroup(this).apply { addView(modeSteady); addView(modeBlocks); addView(modeBroadcast); addView(modeManual) })
         perHour = numberField()
         smsBox.addView(labeled("Texts per hour in Automatic mode (1–${SendService.MAX_PER_HOUR})", perHour))
         smsBox.addView(small("Automatic mode spaces the texts evenly (100 per hour = one every 36 seconds) and keeps going, hour after hour, " +
@@ -364,7 +367,7 @@ class MainActivity : Activity() {
         val email = emailMode()
         smsBox.visibility = if (email) View.GONE else View.VISIBLE
         emailBox.visibility = if (email) View.VISIBLE else View.GONE
-        startBtn.text = if (email) "Open next email block" else "Start sending"
+        startBtn.text = if (email) "Open next email block" else if (::modeManual.isInitialized && modeManual.isChecked) "Open next in Messages" else "Start sending"
         showAttachments()
     }
 
@@ -724,6 +727,9 @@ class MainActivity : Activity() {
         if (Store.running) return
         val text = message.text.toString().trim()
         if (text.isEmpty()) { toast("Type a message first."); return }
+        if (modeManual.isChecked) { sendNextManual(); return }
+        if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED &&
+            Store.prefs(this).getBoolean("smsAsked", false)) { explainSmsPermission(); return }
         val now = System.currentTimeMillis()
         val targets = Store.recipients.filter {
             it.selected && !it.isEmail && (it.status == Status.NEW || it.status == Status.FAILED || it.status == Status.HELD)
@@ -999,6 +1005,66 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Automatic sending needs the SMS permission; offer the settings page, or sending through the Messages app with none. */
+    private fun explainSmsPermission() {
+        Store.prefs(this).edit().putBoolean("smsAsked", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Texting permission is off")
+            .setMessage("Automatic sending needs Android's SMS permission, and only you can switch it on.\n\n" +
+                "To allow it: tap Open settings › ⋮ (top right) › Allow restricted settings, then Permissions › SMS › Allow. " +
+                "If Allow restricted settings isn't there, turn off Auto Blocker for a moment (Settings › Security and privacy).\n\n" +
+                "Or send without any permission: each text opens in your Messages app, ready to go; tap Send, come back, and the next one opens.")
+            .setPositiveButton("Open settings") { _, _ ->
+                try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                catch (e: Exception) { toast("Open Settings › Apps › ${getString(R.string.app_name)}.") }
+            }
+            .setNeutralButton("Use Messages app") { _, _ -> modeManual.isChecked = true; saveSettings(); sendNextManual() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** No-permission sending: hand the next person's text to the phone's own Messages app. Same duplicate and good-neighbour checks. */
+    private fun sendNextManual() {
+        val text = message.text.toString().trim()
+        if (text.isEmpty()) { toast("Type a message first."); return }
+        val full = composed(text)
+        val now = System.currentTimeMillis()
+        val (qs, qe) = quietHours()
+        if (qs >= 0 && !GoodNeighbour.inWindow(qs, qe)) { toast("Good-neighbour hours: sending is set for %02d:00–%02d:00.".format(qs, qe)); return }
+        val doneNumbers = Store.recipients.filter { it.status == Status.SENT || it.status == Status.DELIVERED || it.status == Status.CONFIRMED }
+            .map { Store.numberKey(it.number) }.toMutableSet()
+        var next: Recipient? = null
+        for (r in Store.recipients) {
+            if (!r.selected || r.isEmail || r.id in Store.optOuts) continue
+            if (r.status != Status.NEW && r.status != Status.FAILED && r.status != Status.HELD) continue
+            val key = Store.numberKey(r.number)
+            if (key in doneNumbers || Store.fingerprint(r.id, full) in Store.sentLog || Store.fingerprint(key, full) in Store.sentLog) {
+                r.status = Status.SKIPPED; r.note = "Duplicate: already had this message"; continue
+            }
+            val na = Store.nextAllowedAt(r.id, now)
+            if (na > now) { r.status = Status.HELD; r.note = "Good-neighbour limit: next allowed " + GoodNeighbour.when_(na); continue }
+            next = r; break
+        }
+        if (next == null) {
+            Store.save(this); refresh()
+            toast("Everyone selected has been sent (or is held or skipped). See Report and History.")
+            return
+        }
+        val body = next.personal(full)
+        val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(next.number))).putExtra("sms_body", body)
+        try { startActivity(i) } catch (e: Exception) { toast("No messaging app found."); return }
+        next.status = Status.SENT
+        next.sentAt = now; next.updatedAt = now
+        next.note = "Opened in Messages app " + GoodNeighbour.when_(now) + " (tap Send there)"
+        Store.sentLog.add(Store.fingerprint(next.id, full)); Store.sentLog.add(Store.fingerprint(Store.numberKey(next.number), full))
+        Store.recordSend(next.id, now)
+        ContactLog.record(this, next.number, next.name, ContactLog.SENT, "SMS", body, next.code)
+        val left = Store.recipients.count { it.selected && !it.isEmail && it.status == Status.NEW }
+        Store.progressLine = "Opened ${next.name} in your Messages app: tap Send there, then come back and tap Open next ($left left)."
+        Store.save(this)
+        refresh()
+    }
+
     private fun withPermissions(perms: Array<String>, action: () -> Unit) {
         val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) {
@@ -1020,7 +1086,8 @@ class MainActivity : Activity() {
         if (permissions.isNotEmpty() && !deniedEssential) {
             action?.invoke()
         } else {
-            toast("Names Miner needs that permission. If it's greyed out: Settings › Apps › Names Miner › ⋮ › Allow restricted settings.")
+            if (permissions.contains(Manifest.permission.SEND_SMS)) explainSmsPermission()
+            else toast("Names Miner needs that permission. Allow it in Settings › Apps › ${getString(R.string.app_name)} › Permissions.")
         }
     }
 
@@ -1041,6 +1108,7 @@ class MainActivity : Activity() {
         when (p.getString("sendMode", null) ?: if (p.getBoolean("broadcast", false)) "broadcast" else "blocks") {
             "broadcast" -> modeBroadcast.isChecked = true
             "steady" -> modeSteady.isChecked = true
+            "manual" -> modeManual.isChecked = true
             else -> modeBlocks.isChecked = true
         }
         perHour.setText(p.getInt("perHour", SendService.MAX_PER_HOUR).toString())
@@ -1066,7 +1134,7 @@ class MainActivity : Activity() {
             .putString("message", message.text.toString())
             .putBoolean("askReply", askReply.isChecked)
             .putBoolean("broadcast", modeBroadcast.isChecked)
-            .putString("sendMode", if (modeSteady.isChecked) "steady" else if (modeBroadcast.isChecked) "broadcast" else "blocks")
+            .putString("sendMode", if (modeManual.isChecked) "manual" else if (modeSteady.isChecked) "steady" else if (modeBroadcast.isChecked) "broadcast" else "blocks")
             .putInt("perHour", (perHour.text.toString().toIntOrNull() ?: SendService.MAX_PER_HOUR).coerceIn(1, SendService.MAX_PER_HOUR))
             .putString("emailSubject", subject.text.toString())
             .putString("emailBody", emailBody.text.toString())
